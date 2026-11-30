@@ -419,10 +419,10 @@ func (s *sim) snapshot() model.Snapshot {
 	for _, h := range []string{canaryHash, stableHash} {
 		r := revs[h]
 		r.Desired = s.desired[h]
-		switch {
-		case h == st.StableHash:
+		switch h {
+		case st.StableHash:
 			r.Role = model.RoleStable
-		case h == canaryHash:
+		case canaryHash:
 			r.Role = model.RoleCanary
 		default:
 			r.Role = model.RoleOld
