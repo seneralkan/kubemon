@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/seneralkan/kubemon/internal/logs"
 	"github.com/seneralkan/kubemon/internal/model"
@@ -96,13 +97,18 @@ type tuiModel struct {
 	height   int
 	focus    int
 	scroll   [3]int // lines away from the panel's anchor: top for pods, newest (bottom) for events and logs
+	hscroll  [3]int // columns the panel is shifted left
 	warnOnly bool
+	wrap     bool // wrap long event and log lines instead of cutting them at the edge
 }
 
-// logEntry is a log line with its rendering, styled once on arrival.
+// logEntry is a log line with its rendering, styled once on arrival, and its
+// rows when wrapped to wrapW columns, cached until the width changes.
 type logEntry struct {
 	logs.Line
-	view string
+	view    string
+	wrapped []string
+	wrapW   int
 }
 
 func newTUI(showLogs bool, start time.Time) *tuiModel {
@@ -140,7 +146,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *tuiModel) addLogs(ls ...logs.Line) {
 	for _, l := range ls[max(len(ls)-logCap, 0):] {
-		m.logs = append(m.logs, logEntry{l, logView(l)})
+		m.logs = append(m.logs, logEntry{Line: l, view: logRows(l, 0)[0]})
 	}
 	if len(m.logs) > logCap {
 		m.logs = m.logs[len(m.logs)-logCap:]
@@ -156,6 +162,13 @@ func (m *tuiModel) key(k string) tea.Cmd {
 	case "e":
 		m.warnOnly = !m.warnOnly
 		m.scroll[panelEvents] = 0
+	case "w":
+		m.wrap = !m.wrap
+		m.scroll[panelEvents], m.scroll[panelLogs] = 0, 0 // rows change: back to the tail
+	case "left", "h":
+		m.panBy(-1)
+	case "right", "l":
+		m.panBy(1)
 	case "up", "k":
 		m.scrollBy(-1, false)
 	case "down", "j":
@@ -182,6 +195,50 @@ func (m *tuiModel) scrollBy(dir int, page bool) {
 	m.scroll[m.focus] = min(max(m.scroll[m.focus]+dir, 0), max(p.n-h, 0))
 }
 
+// panBy shifts the focused panel dir steps sideways, no further than its
+// widest visible line needs. Wrapped panels have nothing to the right.
+func (m *tuiModel) panBy(dir int) {
+	if m.wrapped(m.focus) {
+		return
+	}
+	ps := m.panels()
+	p, h := ps[m.focus], m.heights(len(m.header()), ps)[m.focus]
+	start, end := window(p, h, m.scroll[m.focus])
+	step := max(m.width/4, 8)
+	m.hscroll[m.focus] = min(max(m.hscroll[m.focus]+dir*step, 0), panLimit(p.render(start, end), m.width))
+}
+
+// panLimit is how far lines can shift left: until the widest one ends at the
+// right edge.
+func panLimit(lines []string, width int) int {
+	widest := 0
+	for _, l := range lines {
+		widest = max(widest, ansi.StringWidth(l))
+	}
+	return max(widest-width, 0)
+}
+
+// wrapped reports whether panel i wraps its lines.
+func (m *tuiModel) wrapped(i int) bool { return m.wrapWidth() > 0 && i != panelPods }
+
+// wrapWidth is the width events and logs wrap at, or 0 when they don't.
+func (m *tuiModel) wrapWidth() int {
+	if m.wrap && m.width > 0 {
+		return m.width
+	}
+	return 0
+}
+
+// window is the range of lines panel p shows in h rows, scroll lines away
+// from its anchor.
+func window(p panel, h, scroll int) (start, end int) {
+	start = min(scroll, max(p.n-h, 0))
+	if p.fromBottom {
+		start = max(p.n-h-start, 0)
+	}
+	return start, min(start+h, p.n)
+}
+
 // panel is a scrollable list of n lines; only the visible ones are rendered.
 type panel struct {
 	title      string
@@ -199,16 +256,24 @@ func (m *tuiModel) View() string {
 	hs := m.heights(len(out), ps)
 	for i, p := range ps {
 		n, h := p.n, hs[i]
-		off := min(m.scroll[i], max(n-h, 0))
-		start := off
-		if p.fromBottom {
-			start = max(n-h-off, 0)
+		start, end := window(p, h, m.scroll[i])
+		lines := p.render(start, end)
+		pan := 0
+		if !m.wrapped(i) && m.width > 0 {
+			pan = min(m.hscroll[i], panLimit(lines, m.width))
 		}
-		end := min(start+h, n)
+		if pan > 0 {
+			for j := range lines {
+				lines[j] = ansi.TruncateLeft(lines[j], pan, "")
+			}
+		}
 
 		title := p.title
 		if n > h {
 			title += fmt.Sprintf(" · %d–%d of %d", start+1, end, n)
+		}
+		if pan > 0 {
+			title += fmt.Sprintf(" · col %d", pan+1)
 		}
 		if i == m.focus {
 			title = styleBold.Render("▸ " + title)
@@ -216,9 +281,9 @@ func (m *tuiModel) View() string {
 			title = styleDim.Render("  " + title)
 		}
 		out = append(out, title)
-		out = append(out, p.render(start, end)...)
+		out = append(out, lines...)
 	}
-	out = append(out, styleDim.Render("tab focus · ↑/↓ pgup/pgdn scroll · e warnings only · q quit"))
+	out = append(out, styleDim.Render("tab focus · ↑/↓ pgup/pgdn scroll · ←/→ pan · w wrap · e warnings only · q quit"))
 
 	if m.height > 0 && len(out) > m.height {
 		out = out[:m.height]
@@ -350,15 +415,41 @@ func (m *tuiModel) panels() []panel {
 	pods, evs := m.podRows(), m.visibleEvents()
 	ps := []panel{
 		{title: fmt.Sprintf("PODS %d", len(m.snap.Pods)), n: len(pods), render: func(a, b int) []string { return renderPodRows(pods[a:b]) }},
-		{title: "EVENTS", n: len(evs), render: func(a, b int) []string { return renderEvents(evs[a:b]) }, fromBottom: true},
-	}
-	if m.warnOnly {
-		ps[panelEvents].title += " (warnings only)"
+		{title: "EVENTS", n: len(evs), render: func(a, b int) []string { return renderEvents(evs[a:b], 0) }, fromBottom: true},
 	}
 	if m.showLogs {
 		ps = append(ps, panel{title: "LOGS", n: len(m.logs), render: m.renderLogs, fromBottom: true})
 	}
+	// Wrapped, an event or log line takes a row count known only once it is
+	// wrapped: wrap them all, and scroll over rows.
+	if w := m.wrapWidth(); w > 0 {
+		ps[panelEvents] = rowsPanel("EVENTS", renderEvents(evs, w))
+		if m.showLogs {
+			ps[panelLogs] = rowsPanel("LOGS", m.wrappedLogs(w))
+		}
+	}
+	if m.warnOnly {
+		ps[panelEvents].title += " (warnings only)"
+	}
 	return ps
+}
+
+// rowsPanel is a tail-following panel over rendered rows.
+func rowsPanel(title string, rows []string) panel {
+	return panel{title: title, n: len(rows), render: func(a, b int) []string { return rows[a:b] }, fromBottom: true}
+}
+
+// wrappedLogs is every log line wrapped to width columns.
+func (m *tuiModel) wrappedLogs(width int) []string {
+	var rows []string
+	for i := range m.logs {
+		e := &m.logs[i]
+		if e.wrapW != width {
+			e.wrapped, e.wrapW = logRows(e.Line, width), width
+		}
+		rows = append(rows, e.wrapped...)
+	}
+	return rows
 }
 
 // podRow is one unstyled line of the pods panel: a revision group heading
@@ -464,13 +555,15 @@ func (m *tuiModel) visibleEvents() []model.Event {
 	return evs
 }
 
-func renderEvents(evs []model.Event) []string {
-	lines := make([]string, len(evs))
-	for i, e := range evs {
-		lines[i] = e.Time.Format("15:04:05") + " " + eventText(e)
+// renderEvents renders events one line each, or wrapped to width columns.
+func renderEvents(evs []model.Event, width int) []string {
+	var lines []string
+	for _, e := range evs {
+		rows := wrapRows(e.Time.Format("15:04:05")+" "+eventText(e), width)
 		if e.Type == "Warning" {
-			lines[i] = styleRed.Render(lines[i])
+			rows = styleRows(rows, styleRed)
 		}
+		lines = append(lines, rows...)
 	}
 	return lines
 }
@@ -483,17 +576,37 @@ func (m *tuiModel) renderLogs(start, end int) []string {
 	return lines
 }
 
-// logView styles a log line for the logs panel.
-func logView(l logs.Line) string {
+// logRows styles a log line for the logs panel: one row, or wrapped to width
+// columns. Each row is styled on its own, so it renders alone when the rows
+// before it are scrolled away.
+func logRows(l logs.Line, width int) []string {
 	text := sanitize(l.Text)
 	prefix := "[" + l.Pod + "/" + l.Container + "]"
 	if l.Err { // Text is "logs unavailable: <why>"
-		return styleRed.Render("! " + prefix + " " + text)
+		return styleRows(wrapRows("! "+prefix+" "+text, width), styleRed)
 	}
 	if l.Previous {
-		return styleDim.Render(prefix + " (previous) " + text)
+		return styleRows(wrapRows(prefix+" (previous) "+text, width), styleDim)
 	}
-	return lipgloss.NewStyle().Foreground(podColor(l.Pod)).Render(prefix) + " " + text
+	rows := wrapRows(prefix+" "+text, width)
+	n := min(len(prefix), len(rows[0])) // pod and container names are ASCII
+	rows[0] = lipgloss.NewStyle().Foreground(podColor(l.Pod)).Render(rows[0][:n]) + rows[0][n:]
+	return rows
+}
+
+// wrapRows cuts unstyled text into rows of width columns; width 0 is one row.
+func wrapRows(text string, width int) []string {
+	if width <= 0 {
+		return []string{text}
+	}
+	return strings.Split(ansi.Hardwrap(text, width, true), "\n")
+}
+
+func styleRows(rows []string, st lipgloss.Style) []string {
+	for i, r := range rows {
+		rows[i] = st.Render(r)
+	}
+	return rows
 }
 
 func podColor(pod string) lipgloss.Color {

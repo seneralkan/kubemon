@@ -89,7 +89,7 @@ All kubectl connection flags work: `--kubeconfig`, `--context`, `-n`, `--as`, an
 | `-w, --wait`, `--timeout` | exit when the release finishes |
 | `--events-since` | also show events from before start (10m) |
 
-TUI keys: `tab` switches panel, `↑/↓` and `pgup/pgdn` scroll, `e` toggles warnings-only events, `q` quits.
+TUI keys: `tab` switches panel, `↑/↓` and `pgup/pgdn` scroll, `←/→` pan the panel sideways to read long lines (such as JSON logs), `w` wraps long event and log lines instead, `e` toggles warnings-only events, `q` quits.
 
 ## Exit codes
 
