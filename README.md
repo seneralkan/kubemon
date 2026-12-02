@@ -2,6 +2,8 @@
 
 A command line tool for monitoring kubernetes resources while deploying releases.
 
+![kubemon demo: an Argo canary release with a failing readiness probe, an OOMKilled pod and a passing analysis](docs/demo.gif)
+
 kubemon shows one release live, in a single view:
 
 - **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message.
