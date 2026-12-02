@@ -25,6 +25,10 @@ func key(m *tuiModel, k string) tea.Cmd {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	case "down":
 		msg = tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		msg = tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		msg = tea.KeyMsg{Type: tea.KeyRight}
 	case "ctrl+c":
 		msg = tea.KeyMsg{Type: tea.KeyCtrlC}
 	default:
@@ -206,5 +210,76 @@ func TestTUISanitizesLogsAndEvents(t *testing.T) {
 	assertContains(t, v, "BackOff: badmsg", "[p/app] hello    world")
 	if strings.Contains(v, "\x1b[2J") || strings.Contains(v, "\x1b]0;") || strings.Contains(v, "\r") {
 		t.Errorf("view contains raw control sequences: %q", v)
+	}
+}
+
+// jsonLog is a log line far wider than the 60-column test terminal.
+const jsonLog = `{"level":"error","msg":"payment declined","order_id":"ord_8KD2","provider":"mobilexpress","latency_ms":412,"trace_id":"END-abc"}`
+
+func assertFits(t *testing.T, view string, width int) {
+	t.Helper()
+	for _, line := range strings.Split(view, "\n") {
+		if w := len([]rune(line)); w > width {
+			t.Errorf("line wider than terminal (%d): %q", w, line)
+		}
+	}
+}
+
+func TestTUIPansLongLines(t *testing.T) {
+	m := newTestTUI(60, 30)
+	m.Update(snapMsg(canarySnapshot(0)))
+	m.Update(logMsg(logs.Line{Pod: "p", Container: "app", Text: jsonLog}))
+	if strings.Contains(m.View(), "END-abc") {
+		t.Fatalf("the line's end should be cut off at the edge:\n%s", m.View())
+	}
+
+	key(m, "tab")
+	key(m, "tab")
+	for range 20 { // well past the end: stops where the line's end meets the edge
+		key(m, "right")
+	}
+	v := m.View()
+	assertContains(t, v, `"trace_id":"END-abc"}`, "▸ LOGS · col ")
+	assertFits(t, v, 60)
+	if strings.Contains(v, "[p/app]") {
+		t.Errorf("the panned logs should hide the line's start:\n%s", v)
+	}
+	assertContains(t, v, "  checkout-") // other panels stay put
+
+	for range 20 {
+		key(m, "left")
+	}
+	v = m.View()
+	assertContains(t, v, "[p/app] {")
+	if strings.Contains(v, "col ") {
+		t.Errorf("panned back to the start, the title should not show a column:\n%s", v)
+	}
+}
+
+func TestTUIWrapShowsWholeLine(t *testing.T) {
+	m := newTestTUI(60, 30)
+	m.Update(snapMsg(canarySnapshot(0)))
+	m.Update(logMsg(logs.Line{Pod: "p", Container: "app", Text: jsonLog}))
+	m.Update(logMsg(logs.Line{Pod: "p", Container: "app", Text: "after"}))
+
+	key(m, "w")
+	v := m.View()
+	assertContains(t, v, "[p/app] {", "END-abc", "[p/app] after", "w wrap")
+	assertFits(t, v, 60)
+	rows := strings.Join(m.panels()[panelLogs].render(0, m.panels()[panelLogs].n), "")
+	if !strings.Contains(rows, "[p/app] "+jsonLog) {
+		t.Errorf("wrapped rows should hold the whole line, got %q", rows)
+	}
+
+	key(m, "tab")
+	key(m, "tab")
+	key(m, "right") // nothing to the right of wrapped lines
+	if strings.Contains(m.View(), "col ") {
+		t.Errorf("wrapped logs should not pan:\n%s", m.View())
+	}
+
+	key(m, "w")
+	if strings.Contains(m.View(), "END-abc") {
+		t.Errorf("unwrapped, the line should be cut again:\n%s", m.View())
 	}
 }

@@ -74,6 +74,10 @@ type sim struct {
 	pods    map[string]*model.Pod
 	events  []model.Event
 	runName string
+
+	// AnalysisRuns, shown once their Name is set: the analysis step's run
+	// and the background run that measures the canary from step 1 on.
+	stepRun, bgRun model.Analysis
 }
 
 func newSim(lines chan<- logs.Line) *sim {
@@ -139,6 +143,11 @@ func (s *sim) script(fail bool) []func() {
 			s.terminate(podName(stableHash, "z2k6w"))
 			s.setStep(1)
 			s.status.Paused, s.status.Phase, s.status.Message = true, model.PhasePaused, "CanaryPauseStep"
+			s.bgRun = model.Analysis{Name: fmt.Sprintf("%s-%s-8", app, canaryHash), Kind: "Background", Phase: "Running", Metrics: []model.AnalysisMetric{
+				{Name: "error-rate", Phase: "Running", Unbounded: true},
+			}}
+			s.measureBackground("[0.00083112]")
+			s.event("Normal", "AnalysisRunRunning", "Rollout/"+app, "Background Analysis Run '"+s.bgRun.Name+"' Status New: 'Running' Previous: ''")
 			s.log(k2p, `GET /healthz 200 1ms`)
 		},
 		func() {
@@ -149,6 +158,7 @@ func (s *sim) script(fail bool) []func() {
 		func() {
 			s.status.Paused, s.status.Phase, s.status.Message = false, model.PhaseProgressing, "more replicas need to be updated"
 			s.setStep(2)
+			s.measureBackground("[0.00091406]")
 			s.scale(canaryHash, 2)
 			s.newPod(canaryHash, "w8x4n", "ip-10-0-3-17")
 			creating(s.pods[w8x])
@@ -161,6 +171,7 @@ func (s *sim) script(fail bool) []func() {
 		},
 		func() {
 			oom(s.pods[w8x])
+			s.measureBackground("[0.0021875]")
 			s.event("Warning", "BackOff", "Pod/"+w8x, "Back-off restarting failed container app in pod "+w8x+"_"+ns)
 		},
 		func() {
@@ -181,10 +192,11 @@ func (s *sim) script(fail bool) []func() {
 			s.scale(stableHash, 2)
 			s.terminate(podName(stableHash, "c9t5r"))
 			s.setStep(3)
-			s.status.Analysis = []model.Analysis{{Name: s.runName, Phase: "Running", Metrics: []model.AnalysisMetric{
-				{Name: "success-rate", Phase: "Running", Value: "99.1%", Successful: 1},
-				{Name: "latency-p99", Phase: "Running", Value: "182ms", Successful: 1},
-			}}}
+			s.stepRun = model.Analysis{Name: s.runName, Kind: "Step", Phase: "Running", Metrics: []model.AnalysisMetric{
+				{Name: "success-rate", Phase: "Running", Value: "[0.99124378]", Measured: 1, Count: 3, Successful: 1},
+				{Name: "latency-p99", Phase: "Running", Value: "[0.18213]", Measured: 1, Count: 3, Successful: 1},
+			}}
+			s.measureBackground("[0.0011203]")
 			s.event("Normal", "AnalysisRunRunning", "Rollout/"+app, "Step Analysis Run '"+s.runName+"' Status New: '' Previous: ''")
 		},
 	}
@@ -193,13 +205,21 @@ func (s *sim) script(fail bool) []func() {
 		return append(script,
 			func() {
 				s.remove(podName(stableHash, "c9t5r"))
-				s.status.Analysis[0].Metrics[0] = model.AnalysisMetric{Name: "success-rate", Phase: "Failed", Value: "91.2%", Successful: 1, Failed: 2}
+				sr, lat := &s.stepRun.Metrics[0], &s.stepRun.Metrics[1]
+				sr.Value, sr.Measured, sr.Failed = "[0.91207734]", 2, 1
+				lat.Value, lat.Measured, lat.Successful = "[0.20147]", 2, 2
+				bg := &s.bgRun.Metrics[0]
+				bg.Error, bg.Message = 1, `Post "http://prometheus.monitoring:9090/api/v1/query": context deadline exceeded`
 				s.log(w8x, `POST /v1/orders 502 3012ms error="payment-gateway: context deadline exceeded"`)
 				s.log(k2p, `POST /v1/orders 502 3008ms error="payment-gateway: context deadline exceeded"`)
 			},
 			func() {
-				a := &s.status.Analysis[0]
+				a := &s.stepRun
+				sr, lat := &a.Metrics[0], &a.Metrics[1]
+				sr.Phase, sr.Value, sr.Measured, sr.Failed = "Failed", "[0.90318822]", 3, 2
+				lat.Phase = "Successful" // the run is terminated: no more measurements
 				a.Phase, a.Message = "Failed", `Metric "success-rate" assessed Failed due to failed (2) > failureLimit (1)`
+				s.endBackground()
 				s.status.Phase, s.status.Weight = model.PhaseAborted, 0
 				s.status.Message = "RolloutAborted: Rollout aborted update to revision 8: " + a.Message
 				s.event("Warning", "AnalysisRunFailed", "Rollout/"+app, "Analysis Run '"+s.runName+"' Status New: 'Failed' Previous: 'Running'")
@@ -223,17 +243,19 @@ func (s *sim) script(fail bool) []func() {
 	return append(script,
 		func() {
 			s.remove(podName(stableHash, "c9t5r"))
-			s.status.Analysis[0].Metrics = []model.AnalysisMetric{
-				{Name: "success-rate", Phase: "Running", Value: "99.4%", Successful: 2},
-				{Name: "latency-p99", Phase: "Running", Value: "176ms", Successful: 2},
+			for i, v := range []string{"[0.99412907]", "[0.17604]"} {
+				m := &s.stepRun.Metrics[i]
+				m.Value, m.Measured, m.Successful = v, 2, 2
 			}
+			s.measureBackground("[0.00097421]")
 			s.log(w8x, `POST /v1/orders 201 35ms order_id=ord_8KD9`)
 		},
 		func() {
-			a := &s.status.Analysis[0]
+			a := &s.stepRun
 			a.Phase = "Successful"
-			for i := range a.Metrics {
-				a.Metrics[i].Phase = "Successful"
+			for i, v := range []string{"[0.99380112]", "[0.17122]"} {
+				m := &a.Metrics[i]
+				m.Phase, m.Value, m.Measured, m.Successful = "Successful", v, 3, 3
 			}
 			s.event("Normal", "AnalysisRunSuccessful", "Rollout/"+app, "Analysis Run '"+s.runName+"' Status New: 'Successful' Previous: 'Running'")
 			s.setStep(4)
@@ -258,9 +280,25 @@ func (s *sim) script(fail bool) []func() {
 			s.remove(podName(stableHash, "q7m2x"))
 			s.remove(podName(stableHash, "h4n8v"))
 			s.status.Phase, s.status.Message, s.status.StableHash = model.PhaseHealthy, "", canaryHash
+			s.endBackground()
 			s.event("Normal", "RolloutCompleted", "Rollout/"+app, "Rollout completed update to revision 8 ("+canaryHash+"): Completed all 5 canary steps")
 		},
 	)
+}
+
+// measureBackground records a successful measurement of the background run.
+func (s *sim) measureBackground(value string) {
+	m := &s.bgRun.Metrics[0]
+	m.Value = value
+	m.Measured++
+	m.Successful++
+}
+
+// endBackground terminates the background run, as Argo does when the rollout
+// completes or aborts: what was measured so far decides its phase.
+func (s *sim) endBackground() {
+	s.bgRun.Phase = "Successful"
+	s.bgRun.Metrics[0].Phase = "Successful"
 }
 
 func podName(hash, id string) string { return app + "-" + hash + "-" + id }
@@ -429,9 +467,11 @@ func (s *sim) snapshot() model.Snapshot {
 		}
 		snap.Revisions = append(snap.Revisions, *r)
 	}
-	st.Analysis = append([]model.Analysis(nil), s.status.Analysis...)
-	for i := range st.Analysis {
-		st.Analysis[i].Metrics = append([]model.AnalysisMetric(nil), st.Analysis[i].Metrics...)
+	for _, a := range []model.Analysis{s.stepRun, s.bgRun} { // newest first, as the cluster source lists them
+		if a.Name != "" {
+			a.Metrics = append([]model.AnalysisMetric(nil), a.Metrics...)
+			st.Analysis = append(st.Analysis, a)
+		}
 	}
 	snap.Rollout = &st
 	snap.Events = append([]model.Event(nil), s.events...)

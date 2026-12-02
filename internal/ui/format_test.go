@@ -134,17 +134,76 @@ func TestSanitize(t *testing.T) {
 }
 
 func TestAnalysisText(t *testing.T) {
-	a := model.Analysis{Phase: "Failed", Message: `Metric "success-rate" assessed Failed`, Metrics: []model.AnalysisMetric{
-		{Name: "success-rate", Value: "91.2%", Successful: 1, Failed: 2},
-		{Name: "latency-p99", Value: "182ms", Successful: 3},
+	tests := []struct {
+		name string
+		a    model.Analysis
+		want string
+	}{{
+		name: "failed step run",
+		a: model.Analysis{Kind: "Step", Phase: "Failed", Message: `Metric "success-rate" assessed Failed`, Metrics: []model.AnalysisMetric{
+			{Name: "success-rate", Phase: "Failed", Value: "[0.91207734]", Measured: 3, Count: 3, Successful: 1, Failed: 2},
+			{Name: "latency-p99", Phase: "Successful", Value: "[0.182]", Measured: 2, Count: 3, Successful: 2},
+		}},
+		want: `analysis Failed · ✗ success-rate 0.9121 3/3 (2 failed) · ✓ latency-p99 0.182 2/3 — Metric "success-rate" assessed Failed`,
+	}, {
+		name: "background run with an error",
+		a: model.Analysis{Kind: "Background", Phase: "Running", Metrics: []model.AnalysisMetric{
+			{Name: "error-rate", Phase: "Running", Value: "0.00083112", Measured: 12, Unbounded: true, Successful: 12, Error: 1, Message: "context deadline exceeded"},
+		}},
+		want: "background analysis Running · … error-rate 0.0008311 12/∞ (1 error, context deadline exceeded)",
+	}, {
+		name: "pending metric, unknown count, dry-run",
+		a: model.Analysis{Phase: "Running", Metrics: []model.AnalysisMetric{
+			{Name: "cpu", Phase: "Pending", Count: 5},
+			{Name: "mem", Phase: "Inconclusive", Value: "[1,2]", Measured: 2, Inconclusive: 2, DryRun: true},
+		}},
+		want: "analysis Running · … cpu 0/5 · ? mem [1,2] 2 measured (2 inconclusive, dry-run)",
 	}}
-	want := `analysis Failed · success-rate 91.2% ✓1 ✗2 · latency-p99 182ms ✓3 — Metric "success-rate" assessed Failed`
-	if got := analysisText(a); got != want {
-		t.Errorf("got  %q\nwant %q", got, want)
+	for _, tt := range tests {
+		if got := analysisText(tt.a); got != tt.want {
+			t.Errorf("%s:\ngot  %q\nwant %q", tt.name, got, tt.want)
+		}
 	}
-	for phase, want := range map[string]severity{"Successful": sevOK, "Running": sevWarn, "Failed": sevBad, "Error": sevBad} {
-		if got := analysisSeverity(phase); got != want {
-			t.Errorf("%s: severity %v, want %v", phase, got, want)
+}
+
+func TestMetricValue(t *testing.T) {
+	tests := map[string]string{
+		"[0.99412345]":     "0.9941",
+		"[0.99412345,0.5]": "[0.9941,0.5]",
+		"[]":               "[]",
+		"0.182":            "0.182",
+		"182.3456":         "182.3",
+		"12345.678":        "12346",
+		"3":                "3",
+		"[a,b]":            "[a,b]",
+		"ok":               "ok",
+		`{"status":"healthy","checks":{"db":"ok","cache":"ok"}}`: `{"status":"healthy","checks":{"…`,
+	}
+	for in, want := range tests {
+		if got := metricValue(in); got != want {
+			t.Errorf("metricValue(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestAnalysisSeverity(t *testing.T) {
+	clean := []model.AnalysisMetric{{Phase: "Running", Measured: 3, Successful: 3}}
+	errored := []model.AnalysisMetric{{Phase: "Running", Measured: 3, Successful: 3, Error: 1}}
+	tests := []struct {
+		a    model.Analysis
+		want severity
+	}{
+		{model.Analysis{Phase: "Successful"}, sevOK},
+		{model.Analysis{Phase: "Failed"}, sevBad},
+		{model.Analysis{Phase: "Error"}, sevBad},
+		{model.Analysis{Phase: "Inconclusive"}, sevBad},
+		{model.Analysis{Kind: "Step", Phase: "Running", Metrics: clean}, sevWarn},
+		{model.Analysis{Kind: "Background", Phase: "Running", Metrics: clean}, sevOK},
+		{model.Analysis{Kind: "Background", Phase: "Running", Metrics: errored}, sevWarn},
+	}
+	for _, tt := range tests {
+		if got := analysisSeverity(tt.a); got != tt.want {
+			t.Errorf("%s %s: severity %v, want %v", tt.a.Kind, tt.a.Phase, got, tt.want)
 		}
 	}
 }

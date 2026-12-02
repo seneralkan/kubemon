@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -365,20 +366,12 @@ func skipEscape(s string, i int) int {
 	}
 }
 
-// analysisText summarizes an AnalysisRun: phase, then each metric's latest
-// value with its successful (✓) and failed (✗) measurement counts.
+// analysisText summarizes an AnalysisRun on one line: its kind and phase,
+// then each metric, then the run's message.
 func analysisText(a model.Analysis) string {
-	parts := []string{"analysis " + a.Phase}
+	parts := []string{analysisLabel(a.Kind) + " " + a.Phase}
 	for _, m := range a.Metrics {
-		t := m.Name
-		if m.Value != "" {
-			t += " " + sanitize(m.Value)
-		}
-		t += fmt.Sprintf(" ✓%d", m.Successful)
-		if m.Failed > 0 {
-			t += fmt.Sprintf(" ✗%d", m.Failed)
-		}
-		parts = append(parts, t)
+		parts = append(parts, metricText(m))
 	}
 	s := strings.Join(parts, " · ")
 	if a.Message != "" {
@@ -387,13 +380,146 @@ func analysisText(a model.Analysis) string {
 	return s
 }
 
-// analysisSeverity colors an AnalysisRun by its phase.
-func analysisSeverity(phase string) severity {
+// analysisLabel names a run by what started it; a canary step is the usual case.
+func analysisLabel(kind string) string {
+	switch kind {
+	case "Background":
+		return "background analysis"
+	case "PrePromotion":
+		return "pre-promotion analysis"
+	case "PostPromotion":
+		return "post-promotion analysis"
+	}
+	return "analysis"
+}
+
+// metricText is one metric: its state, latest value, progress toward the
+// measurements it needs, then what went wrong, e.g.
+// "✗ success-rate 0.912 3/5 (2 failed)" or "… error-rate 0.002 12/∞".
+func metricText(m model.AnalysisMetric) string {
+	t := metricIcon(m.Phase) + " " + sanitize(m.Name)
+	if v := metricValue(m.Value); v != "" {
+		t += " " + v
+	}
+	switch {
+	case m.Count > 0:
+		t += fmt.Sprintf(" %d/%d", m.Measured, m.Count)
+	case m.Unbounded:
+		t += fmt.Sprintf(" %d/∞", m.Measured)
+	case m.Measured > 0:
+		t += fmt.Sprintf(" %d measured", m.Measured)
+	}
+	var notes []string
+	if m.Failed > 0 {
+		notes = append(notes, fmt.Sprintf("%d failed", m.Failed))
+	}
+	if m.Inconclusive > 0 {
+		notes = append(notes, fmt.Sprintf("%d inconclusive", m.Inconclusive))
+	}
+	if m.Error > 0 {
+		word := "errors"
+		if m.Error == 1 {
+			word = "error"
+		}
+		notes = append(notes, fmt.Sprintf("%d %s", m.Error, word))
+	}
+	if m.DryRun {
+		notes = append(notes, "dry-run")
+	}
+	if m.Message != "" {
+		notes = append(notes, sanitize(m.Message))
+	}
+	if len(notes) > 0 {
+		t += " (" + strings.Join(notes, ", ") + ")"
+	}
+	return t
+}
+
+// metricIcon marks a metric's phase: done well, done badly, undecided, or
+// still measuring.
+func metricIcon(phase string) string {
 	switch phase {
+	case "Successful":
+		return "✓"
+	case "Failed", "Error":
+		return "✗"
+	case "Inconclusive":
+		return "?"
+	}
+	return "…"
+}
+
+// maxMetricValue caps a value on the analysis line; web and JSON providers
+// can return whole documents.
+const maxMetricValue = 32
+
+// metricValue makes a measured value readable. Providers store it as text:
+// Prometheus a vector as "[0.99412345,0.98]", others a bare number. Numbers
+// are cut to 4 significant digits and a single-element vector is unwrapped.
+func metricValue(v string) string {
+	v = strings.TrimSpace(sanitize(v))
+	if inner, ok := strings.CutPrefix(v, "["); ok {
+		if inner, ok = strings.CutSuffix(inner, "]"); ok {
+			fields := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' })
+			nums := make([]string, 0, len(fields))
+			for _, f := range fields {
+				n, ok := shortNumber(f)
+				if !ok {
+					nums = nil
+					break
+				}
+				nums = append(nums, n)
+			}
+			switch {
+			case len(fields) == 0:
+				return "[]"
+			case len(nums) == 1:
+				v = nums[0]
+			case nums != nil:
+				v = "[" + strings.Join(nums, ",") + "]"
+			}
+		}
+	} else if n, ok := shortNumber(v); ok {
+		v = n
+	}
+	if utf8.RuneCountInString(v) > maxMetricValue {
+		v = string([]rune(v)[:maxMetricValue-1]) + "…"
+	}
+	return v
+}
+
+// shortNumber formats a number with 4 significant digits, without an
+// exponent for large values: 0.99412345 → 0.9941, 182.3456 → 182.3,
+// 12345.6 → 12346.
+func shortNumber(s string) (string, bool) {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return "", false
+	}
+	out := strconv.FormatFloat(f, 'g', 4, 64)
+	if strings.Contains(out, "e+") {
+		out = strconv.FormatFloat(f, 'f', 0, 64)
+	}
+	return out, true
+}
+
+// analysisSeverity colors an AnalysisRun. A background run keeps running
+// until the rollout finishes, so it is only a warning once a measurement
+// went wrong; a step run is a warning while it decides.
+func analysisSeverity(a model.Analysis) severity {
+	switch a.Phase {
 	case "Successful":
 		return sevOK
 	case "Failed", "Error", "Inconclusive":
 		return sevBad
+	}
+	if a.Kind == "Background" && a.Phase == "Running" {
+		for _, m := range a.Metrics {
+			if m.Failed > 0 || m.Inconclusive > 0 || m.Error > 0 {
+				return sevWarn
+			}
+		}
+		return sevOK
 	}
 	return sevWarn
 }

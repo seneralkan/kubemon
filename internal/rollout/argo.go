@@ -319,34 +319,105 @@ func analyses(runs []*unstructured.Unstructured, owner *unstructured.Unstructure
 
 	var out []model.Analysis
 	for _, r := range mine {
-		a := model.Analysis{
-			Name:    r.GetName(),
-			Phase:   str(r.Object, "status", "phase"),
-			Message: str(r.Object, "status", "message"),
-		}
-		results, _, _ := unstructured.NestedSlice(r.Object, "status", "metricResults")
-		for _, res := range results {
-			m, ok := res.(map[string]any)
-			if !ok {
-				continue
-			}
-			metric := model.AnalysisMetric{
-				Name:       str(m, "name"),
-				Phase:      str(m, "phase"),
-				Successful: int32(num(m, "successful")),
-				Failed:     int32(num(m, "failed")),
-				Message:    str(m, "message"),
-			}
-			if ms, _, _ := unstructured.NestedSlice(m, "measurements"); len(ms) > 0 {
-				if last, ok := ms[len(ms)-1].(map[string]any); ok {
-					metric.Value = str(last, "value")
-				}
-			}
-			a.Metrics = append(a.Metrics, metric)
-		}
-		out = append(out, a)
+		out = append(out, analysis(r))
 	}
 	return out
+}
+
+// rolloutTypeLabel names what started an AnalysisRun: Step, Background,
+// PrePromotion or PostPromotion.
+const rolloutTypeLabel = "rollout-type"
+
+// analysis summarizes one AnalysisRun: every metric of its spec, in spec
+// order, with the results measured so far. A metric without results yet is
+// Pending.
+func analysis(r *unstructured.Unstructured) model.Analysis {
+	a := model.Analysis{
+		Name:    r.GetName(),
+		Kind:    r.GetLabels()[rolloutTypeLabel],
+		Phase:   str(r.Object, "status", "phase"),
+		Message: str(r.Object, "status", "message"),
+	}
+	results := map[string]map[string]any{}
+	var order []string
+	rs, _, _ := unstructured.NestedSlice(r.Object, "status", "metricResults")
+	for _, res := range rs {
+		if m, ok := res.(map[string]any); ok {
+			results[str(m, "name")] = m
+			order = append(order, str(m, "name"))
+		}
+	}
+	seen := map[string]bool{}
+	specs, _, _ := unstructured.NestedSlice(r.Object, "spec", "metrics")
+	for _, sp := range specs {
+		spec, ok := sp.(map[string]any)
+		if !ok || seen[str(spec, "name")] {
+			continue
+		}
+		name := str(spec, "name")
+		seen[name] = true
+		a.Metrics = append(a.Metrics, metric(name, spec, results[name]))
+	}
+	for _, name := range order { // results whose spec is not readable
+		if !seen[name] {
+			seen[name] = true
+			a.Metrics = append(a.Metrics, metric(name, nil, results[name]))
+		}
+	}
+	return a
+}
+
+// metric merges a metric's spec (how many measurements) with its result
+// (what was measured). Either may be nil.
+func metric(name string, spec, res map[string]any) model.AnalysisMetric {
+	m := model.AnalysisMetric{Name: name, Phase: "Pending"}
+	if spec != nil {
+		if n, ok := intField(spec, "count"); ok {
+			m.Count = int32(n)
+		} else if _, set, _ := unstructured.NestedFieldNoCopy(spec, "count"); !set {
+			// No count: one measurement, or no limit when it repeats on an interval.
+			if str(spec, "interval") == "" {
+				m.Count = 1
+			} else {
+				m.Unbounded = true
+			}
+		}
+		// A count that is not a number ("{{args.count}}") stays unknown.
+	}
+	if res == nil {
+		return m
+	}
+	if p := str(res, "phase"); p != "" {
+		m.Phase = p
+	}
+	m.Measured = int32(num(res, "count")) // measurements without an error
+	m.Successful = int32(num(res, "successful"))
+	m.Failed = int32(num(res, "failed"))
+	m.Inconclusive = int32(num(res, "inconclusive"))
+	m.Error = int32(num(res, "error"))
+	m.DryRun, _, _ = unstructured.NestedBool(res, "dryRun")
+	m.Message = str(res, "message")
+
+	// The newest measurement may still be running without a value: show the
+	// latest one that has a value, and the newest error message.
+	ms, _, _ := unstructured.NestedSlice(res, "measurements")
+	for i := len(ms) - 1; i >= 0; i-- {
+		meas, ok := ms[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if m.Message == "" && str(meas, "phase") == "Error" {
+			m.Message = str(meas, "message")
+		}
+		if v := str(meas, "value"); v != "" {
+			m.Value = v
+			break
+		}
+	}
+	if m.Measured == 0 { // Argo's count leaves out errors; it is what completes a metric
+		m.Measured = m.Successful + m.Failed + m.Inconclusive
+	}
+	return m
 }
 
 // intField reads a number that may be encoded as an integer, float or string.

@@ -106,18 +106,29 @@ const (
 
 // AnalysisMetric is one metric of an Argo AnalysisRun.
 type AnalysisMetric struct {
-	Name       string `json:"name,omitempty"`
-	Phase      string `json:"phase"`
-	Value      string `json:"value,omitempty"` // latest measurement value
-	Successful int32  `json:"successful,omitempty"`
-	Failed     int32  `json:"failed,omitempty"`
-	Message    string `json:"message,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Phase string `json:"phase"`           // Pending, Running, Successful, Failed, Error, Inconclusive
+	Value string `json:"value,omitempty"` // latest measured value, as the provider returned it (e.g. "[0.9941]")
+
+	// Measurements taken without an error, and how many the metric needs:
+	// Count 0 is unknown, or no limit when Unbounded (an interval without a count).
+	Measured  int32 `json:"measured,omitempty"`
+	Count     int32 `json:"count,omitempty"`
+	Unbounded bool  `json:"unbounded,omitempty"`
+
+	Successful   int32  `json:"successful,omitempty"`
+	Failed       int32  `json:"failed,omitempty"`
+	Inconclusive int32  `json:"inconclusive,omitempty"`
+	Error        int32  `json:"error,omitempty"` // measurements the provider could not take
+	DryRun       bool   `json:"dryRun,omitempty"`
+	Message      string `json:"message,omitempty"`
 }
 
 // Analysis is an Argo AnalysisRun summary.
 type Analysis struct {
 	Name    string           `json:"name,omitempty"`
-	Phase   string           `json:"phase"` // Pending, Running, Successful, Failed, Error, Inconclusive
+	Kind    string           `json:"kind,omitempty"` // Step, Background, PrePromotion, PostPromotion (rollout-type label)
+	Phase   string           `json:"phase"`          // Pending, Running, Successful, Failed, Error, Inconclusive
 	Message string           `json:"message,omitempty"`
 	Metrics []AnalysisMetric `json:"metrics,omitempty"`
 }

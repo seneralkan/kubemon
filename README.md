@@ -2,9 +2,11 @@
 
 A command line tool for monitoring kubernetes resources while deploying releases.
 
+![kubemon demo: an Argo canary release with a failing readiness probe, an OOMKilled pod and a passing analysis](docs/demo.gif)
+
 kubemon shows one release live, in a single view:
 
-- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRun metric results appear alongside.
+- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message.
 - **Pods grouped by revision**, so you can see which pods are new and which are old. Each pod shows a kubectl-accurate status such as `CrashLoopBackOff` or `Init:0/1`, its ready count, restarts with the last termination reason (`OOMKilled, exit 137`), and why it is not ready.
 - **Events of the target only**: probe failures, scheduling, back-off, image pulls.
 - **Logs of the new revision's pods**, followed as they start. A crashed container's previous logs are fetched automatically.
@@ -53,9 +55,9 @@ kubemon demo -o plain --step 300ms
 The demo walks a `checkout` Rollout from 1.41.0 to 1.42.0:
 
 - a new pod pulls its image, fails its readiness probe twice, then becomes ready
-- the canary pauses at 20% weight
+- the canary pauses at 20% weight and a background analysis starts measuring error-rate
 - at 50% a second pod is OOMKilled and goes into CrashLoopBackOff; its previous logs show the crash
-- the AnalysisRun reports success-rate and latency-p99
+- the step AnalysisRun measures success-rate and latency-p99 three times each (`--fail`: success-rate fails, the Prometheus query of the background run times out)
 - the canary is promoted to 100% and the old pods terminate
 
 ## Usage
@@ -89,7 +91,7 @@ All kubectl connection flags work: `--kubeconfig`, `--context`, `-n`, `--as`, an
 | `-w, --wait`, `--timeout` | exit when the release finishes |
 | `--events-since` | also show events from before start (10m) |
 
-TUI keys: `tab` switches panel, `↑/↓` and `pgup/pgdn` scroll, `e` toggles warnings-only events, `q` quits.
+TUI keys: `tab` switches panel, `↑/↓` and `pgup/pgdn` scroll, `←/→` pan the panel sideways to read long lines (such as JSON logs), `w` wraps long event and log lines instead, `e` toggles warnings-only events, `q` quits.
 
 ## Exit codes
 
