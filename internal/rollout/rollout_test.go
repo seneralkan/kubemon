@@ -513,9 +513,53 @@ func TestRolloutAnalysis(t *testing.T) {
 	if st.Analysis[1].Message != "metric failed" {
 		t.Errorf("message %q", st.Analysis[1].Message)
 	}
-	want := model.AnalysisMetric{Name: "success-rate", Phase: "Running", Value: "0.42", Successful: 2, Failed: 1}
+	want := model.AnalysisMetric{Name: "success-rate", Phase: "Running", Value: "0.42", Measured: 3, Successful: 2, Failed: 1}
 	if len(st.Analysis[0].Metrics) != 1 || st.Analysis[0].Metrics[0] != want {
 		t.Errorf("metrics %+v, want %+v", st.Analysis[0].Metrics, want)
+	}
+}
+
+func TestAnalysisMetrics(t *testing.T) {
+	run := analysisRun("web-h4", "web", "h4", t0, map[string]any{
+		"phase": "Running",
+		"metricResults": []any{
+			map[string]any{
+				"name": "error-rate", "phase": "Running", "count": int64(4), "successful": int64(4), "error": int64(2),
+				"measurements": []any{
+					map[string]any{"phase": "Successful", "value": "[0.001]"},
+					map[string]any{"phase": "Error", "message": "context deadline exceeded"},
+				},
+			},
+			map[string]any{"name": "latency", "phase": "Successful", "count": int64(3), "successful": int64(3), "dryRun": true},
+			map[string]any{"name": "gone", "phase": "Failed", "count": int64(1), "failed": int64(1)},
+		},
+	})
+	run.SetLabels(map[string]string{"rollouts-pod-template-hash": "h4", "rollout-type": "Background"})
+	run.Object["spec"] = map[string]any{"metrics": []any{
+		map[string]any{"name": "latency", "count": "3"},             // count as a string
+		map[string]any{"name": "error-rate", "interval": "1m"},      // no count: unbounded
+		map[string]any{"name": "smoke"},                             // no count or interval: one, not measured yet
+		map[string]any{"name": "custom", "count": "{{args.count}}"}, // unresolved: unknown
+	}}
+
+	a := analysis(run)
+	if a.Kind != "Background" || a.Phase != "Running" {
+		t.Errorf("kind %q phase %q", a.Kind, a.Phase)
+	}
+	want := []model.AnalysisMetric{
+		{Name: "latency", Phase: "Successful", Measured: 3, Count: 3, Successful: 3, DryRun: true},
+		{Name: "error-rate", Phase: "Running", Value: "[0.001]", Measured: 4, Unbounded: true, Successful: 4, Error: 2, Message: "context deadline exceeded"},
+		{Name: "smoke", Phase: "Pending", Count: 1},
+		{Name: "custom", Phase: "Pending"},
+		{Name: "gone", Phase: "Failed", Measured: 1, Failed: 1},
+	}
+	if len(a.Metrics) != len(want) {
+		t.Fatalf("metrics %+v", a.Metrics)
+	}
+	for i := range want {
+		if a.Metrics[i] != want[i] {
+			t.Errorf("metric %d = %+v\nwant %+v", i, a.Metrics[i], want[i])
+		}
 	}
 }
 
