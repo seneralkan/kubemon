@@ -38,8 +38,8 @@ type rolloutSource struct {
 	runs     cache.GenericNamespaceLister // nil when the AnalysisRun CRD is not served
 }
 
-func newRolloutSource(c *kube.Clients, u *unstructured.Unstructured) (*rolloutSource, error) {
-	sel, err := unstructuredSelector(u)
+func newRolloutSource(ctx context.Context, c *kube.Clients, u *unstructured.Unstructured) (*rolloutSource, error) {
+	sel, err := rolloutSelector(ctx, c, u)
 	if err != nil {
 		return nil, fmt.Errorf("rollout %s/%s: %w", u.GetNamespace(), u.GetName(), err)
 	}
@@ -47,6 +47,59 @@ func newRolloutSource(c *kube.Clients, u *unstructured.Unstructured) (*rolloutSo
 		dyn:    c.Dynamic,
 		target: model.Target{Kind: kindRollout, Name: u.GetName(), Namespace: u.GetNamespace(), Selector: sel},
 	}, nil
+}
+
+// rolloutSelector is the label selector of the rollout's pods. A Rollout
+// with spec.workloadRef has no selector of its own: it uses the one of the
+// Deployment or ReplicaSet it references. Argo also publishes the selector it
+// resolved in status.selector, the fallback when the reference can't be read.
+func rolloutSelector(ctx context.Context, c *kube.Clients, u *unstructured.Unstructured) (string, error) {
+	if _, ok, _ := unstructured.NestedMap(u.Object, "spec", "selector"); ok {
+		return unstructuredSelector(u)
+	}
+	ref, hasRef, _ := unstructured.NestedMap(u.Object, "spec", "workloadRef")
+	var refErr error
+	if hasRef {
+		var sel string
+		sel, refErr = workloadRefSelector(ctx, c, u.GetNamespace(), str(ref, "kind"), str(ref, "name"))
+		if refErr == nil {
+			return sel, nil
+		}
+	}
+	if st := str(u.Object, "status", "selector"); st != "" {
+		if _, err := labels.Parse(st); err == nil {
+			return st, nil
+		}
+	}
+	if refErr != nil {
+		return "", refErr
+	}
+	return selectorString(nil)
+}
+
+// workloadRefSelector reads the selector of the workload a Rollout references.
+func workloadRefSelector(ctx context.Context, c *kube.Clients, ns, kind, name string) (string, error) {
+	var sel *metav1.LabelSelector
+	switch kind {
+	case "Deployment":
+		d, err := c.Kube.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return "", fmt.Errorf("spec.workloadRef: get deployment %s: %w", name, err)
+		}
+		sel = d.Spec.Selector
+	case "ReplicaSet":
+		r, err := c.Kube.AppsV1().ReplicaSets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return "", fmt.Errorf("spec.workloadRef: get replicaset %s: %w", name, err)
+		}
+		sel = r.Spec.Selector
+	default:
+		return "", fmt.Errorf("spec.workloadRef: %s %s has no selector kubemon can read", kind, name)
+	}
+	if sel == nil {
+		return "", fmt.Errorf("spec.workloadRef: %s %s has an empty selector", kind, name)
+	}
+	return selectorString(sel)
 }
 
 func (s *rolloutSource) Target() model.Target { return s.target }

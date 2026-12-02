@@ -594,3 +594,47 @@ func TestGroupRevisions(t *testing.T) {
 		t.Errorf("revision %+v", r)
 	}
 }
+
+func TestRolloutWorkloadRefSelector(t *testing.T) {
+	withoutSelector := func(spec, status map[string]any) *unstructured.Unstructured {
+		u := rolloutObj("web", spec, status)
+		unstructured.RemoveNestedField(u.Object, "spec", "selector")
+		return u
+	}
+	ref := func(kind, name string) map[string]any {
+		return map[string]any{"workloadRef": map[string]any{"apiVersion": "apps/v1", "kind": kind, "name": name}}
+	}
+	rs := replicaSet("web-base-abc", "abc", 1, 0, "other", t0)
+	rs.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web-base"}}
+
+	for _, tt := range []struct {
+		name    string
+		ro      *unstructured.Unstructured
+		kube    []runtime.Object
+		want    string
+		wantErr string
+	}{
+		{name: "own selector", ro: rolloutObj("web", nil, nil), want: "app=web"},
+		{name: "deployment ref", ro: withoutSelector(ref("Deployment", "web-base"), nil), kube: []runtime.Object{deployment("web-base")}, want: "app=web-base"},
+		{name: "replicaset ref", ro: withoutSelector(ref("ReplicaSet", "web-base-abc"), nil), kube: []runtime.Object{rs}, want: "app=web-base"},
+		{name: "unreadable ref, status selector", ro: withoutSelector(ref("Deployment", "gone"), map[string]any{"selector": "app=web"}), want: "app=web"},
+		{name: "unreadable ref", ro: withoutSelector(ref("Deployment", "gone"), nil), wantErr: "spec.workloadRef: get deployment gone"},
+		{name: "no selector at all", ro: withoutSelector(nil, nil), wantErr: "spec.selector is empty"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, err := Resolve(context.Background(), newClients(tt.kube, tt.ro), ns, "rollout/web")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := src.Target().Selector; got != tt.want {
+				t.Errorf("selector %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
