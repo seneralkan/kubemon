@@ -54,7 +54,7 @@ func Resolve(ctx context.Context, c *kube.Clients, namespace, ref string) (Sourc
 		u, err := c.Dynamic.Resource(rolloutGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case err == nil:
-			return newRolloutSource(c, u)
+			return newRolloutSource(ctx, c, u)
 		case kind == "" && apierrors.IsForbidden(err):
 			// no access to Argo CRDs: it may well be a Deployment
 		case !apierrors.IsNotFound(err): // a missing CRD is also NotFound
