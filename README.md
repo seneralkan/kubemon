@@ -53,9 +53,9 @@ kubemon demo -o plain --step 300ms
 The demo walks a `checkout` Rollout from 1.41.0 to 1.42.0:
 
 - a new pod pulls its image, fails its readiness probe twice, then becomes ready
-- the canary pauses at 20% weight
+- the canary pauses at 20% weight and a background analysis starts measuring error-rate
 - at 50% a second pod is OOMKilled and goes into CrashLoopBackOff; its previous logs show the crash
-- the AnalysisRun reports success-rate and latency-p99
+- the step AnalysisRun measures success-rate and latency-p99 three times each (`--fail`: success-rate fails, the Prometheus query of the background run times out)
 - the canary is promoted to 100% and the old pods terminate
 
 ## Usage
