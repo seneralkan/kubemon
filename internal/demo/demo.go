@@ -1,5 +1,5 @@
-// Package demo plays a scripted Argo Rollouts canary release through the real
-// renderers, so the UI can be seen without a cluster.
+// Package demo plays a scripted Argo Rollouts release, canary or blue-green,
+// through the real renderers, so the UI can be seen without a cluster.
 package demo
 
 import (
@@ -14,18 +14,19 @@ import (
 
 // Options configure the playback.
 type Options struct {
-	Fail     bool          // the analysis fails and the rollout is aborted
-	Step     time.Duration // time between script steps (0 = 1.5s)
-	KeepOpen bool          // keep the snapshot channel open after the script ends (TUI)
+	Fail      bool          // the analysis fails and the rollout is aborted
+	BlueGreen bool          // play a blue-green release instead of a canary
+	Step      time.Duration // time between script steps (0 = 1.5s)
+	KeepOpen  bool          // keep the snapshot channel open after the script ends (TUI)
 }
 
 const (
 	ns          = "payments"
 	app         = "checkout"
 	stableHash  = "6d8f9c5b7"
-	canaryHash  = "7b4c2e9d1"
+	newHash     = "7b4c2e9d1"
 	stableImage = "registry.example.com/payments/checkout:1.41.0"
-	canaryImage = "registry.example.com/payments/checkout:1.42.0"
+	newImage    = "registry.example.com/payments/checkout:1.42.0"
 	replicas    = 4
 )
 
@@ -38,12 +39,15 @@ func Play(ctx context.Context, o Options) (<-chan model.Snapshot, <-chan logs.Li
 	}
 	snaps := make(chan model.Snapshot, 1)
 	lines := make(chan logs.Line, 256)
-	s := newSim(lines)
+	s := newSim(lines, o.BlueGreen, o.Step)
 	go func() {
 		if !o.KeepOpen {
 			defer close(snaps)
 		}
 		script := s.script(o.Fail)
+		if o.BlueGreen {
+			script = s.blueGreenScript(o.Fail)
+		}
 		for i, step := range script {
 			step()
 			select {
@@ -74,24 +78,40 @@ type sim struct {
 	pods    map[string]*model.Pod
 	events  []model.Event
 	runName string
+	step    time.Duration
+	// scaleDownAt is the scale-down deadline Argo puts on a ReplicaSet.
+	scaleDownAt map[string]time.Time
 
 	// AnalysisRuns, shown once their Name is set: the analysis step's run
-	// and the background run that measures the canary from step 1 on.
-	stepRun, bgRun model.Analysis
+	// and the background run that measures the canary from step 1 on, or the
+	// blue-green pre-promotion run.
+	stepRun, bgRun, preRun model.Analysis
 }
 
-func newSim(lines chan<- logs.Line) *sim {
+func newSim(lines chan<- logs.Line, blueGreen bool, step time.Duration) *sim {
 	s := &sim{
-		lines:   lines,
-		desired: map[string]int32{stableHash: replicas, canaryHash: 0},
-		pods:    map[string]*model.Pod{},
-		runName: fmt.Sprintf("%s-%s-8-3", app, canaryHash),
+		lines:       lines,
+		desired:     map[string]int32{stableHash: replicas, newHash: 0},
+		pods:        map[string]*model.Pod{},
+		runName:     fmt.Sprintf("%s-%s-8-3", app, newHash),
+		step:        step,
+		scaleDownAt: map[string]time.Time{},
 		status: model.RolloutStatus{
 			Kind: "Rollout", Strategy: "Canary", Phase: model.PhaseProgressing,
 			Generation: 8, ObservedGeneration: 8, Desired: replicas,
-			TotalSteps: len(steps), Steps: steps, StableHash: stableHash, CurrentHash: canaryHash,
+			TotalSteps: len(steps), Steps: steps, StableHash: stableHash, CurrentHash: newHash,
 			Message: "more replicas need to be updated",
 		},
+	}
+	if blueGreen {
+		s.runName = fmt.Sprintf("%s-%s-8-pre", app, newHash)
+		s.status = model.RolloutStatus{
+			Kind: "Rollout", Strategy: "BlueGreen", Phase: model.PhaseProgressing,
+			Generation: 8, ObservedGeneration: 8, Desired: replicas,
+			StableHash: stableHash, CurrentHash: newHash,
+			ActiveService: app + "-active", PreviewService: app + "-preview", ActiveHash: stableHash,
+			Message: "more replicas need to be updated",
+		}
 	}
 	old := time.Now().Add(-73 * time.Hour)
 	for i, id := range []string{"q7m2x", "h4n8v", "c9t5r", "z2k6w"} {
@@ -104,24 +124,24 @@ func newSim(lines chan<- logs.Line) *sim {
 
 // script returns the release, one step per entry.
 func (s *sim) script(fail bool) []func() {
-	k2p := podName(canaryHash, "k2p9q")
-	w8x := podName(canaryHash, "w8x4n")
-	m3d := podName(canaryHash, "m3d7f")
-	b5j := podName(canaryHash, "b5j1s")
+	k2p := podName(newHash, "k2p9q")
+	w8x := podName(newHash, "w8x4n")
+	m3d := podName(newHash, "m3d7f")
+	b5j := podName(newHash, "b5j1s")
 
 	script := []func(){
 		func() {
 			s.setStep(0)
 			s.event("Normal", "RolloutUpdated", "Rollout/"+app, "Rollout updated to revision 8")
-			s.scale(canaryHash, 1)
+			s.scale(newHash, 1)
 		},
-		func() { s.newPod(canaryHash, "k2p9q", "ip-10-0-2-41") },
+		func() { s.newPod(newHash, "k2p9q", "ip-10-0-2-41") },
 		func() {
 			creating(s.pods[k2p])
-			s.event("Normal", "Pulling", "Pod/"+k2p, `Pulling image "`+canaryImage+`"`)
+			s.event("Normal", "Pulling", "Pod/"+k2p, `Pulling image "`+newImage+`"`)
 		},
 		func() {
-			s.event("Normal", "Pulled", "Pod/"+k2p, `Successfully pulled image "`+canaryImage+`" in 3.218s (3.218s including waiting). Image size: 48213405 bytes.`)
+			s.event("Normal", "Pulled", "Pod/"+k2p, `Successfully pulled image "`+newImage+`" in 3.218s (3.218s including waiting). Image size: 48213405 bytes.`)
 			s.event("Normal", "Started", "Pod/"+k2p, "Started container app")
 			running(s.pods[k2p], false)
 			s.log(k2p, "starting checkout 1.42.0 (commit 3f9a1c2, go1.27.4)")
@@ -144,7 +164,7 @@ func (s *sim) script(fail bool) []func() {
 			s.setStep(1)
 			s.status.Paused, s.status.Phase, s.status.Message = true, model.PhasePaused, "CanaryPauseStep"
 			s.status.PauseUntil = time.Now().Add(30 * time.Second)
-			s.bgRun = model.Analysis{Name: fmt.Sprintf("%s-%s-8", app, canaryHash), Kind: "Background", Phase: "Running", Metrics: []model.AnalysisMetric{
+			s.bgRun = model.Analysis{Name: fmt.Sprintf("%s-%s-8", app, newHash), Kind: "Background", Phase: "Running", Metrics: []model.AnalysisMetric{
 				{Name: "error-rate", Phase: "Running", Unbounded: true},
 			}}
 			s.measureBackground("[0.00083112]")
@@ -161,8 +181,8 @@ func (s *sim) script(fail bool) []func() {
 			s.status.PauseUntil = time.Time{}
 			s.setStep(2)
 			s.measureBackground("[0.00091406]")
-			s.scale(canaryHash, 2)
-			s.newPod(canaryHash, "w8x4n", "ip-10-0-3-17")
+			s.scale(newHash, 2)
+			s.newPod(newHash, "w8x4n", "ip-10-0-3-17")
 			creating(s.pods[w8x])
 		},
 		func() {
@@ -229,7 +249,7 @@ func (s *sim) script(fail bool) []func() {
 				s.status.Message = "RolloutAborted: Rollout aborted update to revision 8: " + a.Message
 				s.event("Warning", "AnalysisRunFailed", "Rollout/"+app, "Analysis Run '"+s.runName+"' Status New: 'Failed' Previous: 'Running'")
 				s.event("Warning", "RolloutAborted", "Rollout/"+app, "Rollout aborted update to revision 8")
-				s.scale(canaryHash, 0)
+				s.scale(newHash, 0)
 				s.scale(stableHash, replicas)
 				s.terminate(k2p)
 				s.terminate(w8x)
@@ -266,9 +286,9 @@ func (s *sim) script(fail bool) []func() {
 			}
 			s.event("Normal", "AnalysisRunSuccessful", "Rollout/"+app, "Analysis Run '"+s.runName+"' Status New: 'Successful' Previous: 'Running'")
 			s.setStep(4)
-			s.scale(canaryHash, replicas)
-			s.newPod(canaryHash, "m3d7f", "ip-10-0-2-44")
-			s.newPod(canaryHash, "b5j1s", "ip-10-0-3-19")
+			s.scale(newHash, replicas)
+			s.newPod(newHash, "m3d7f", "ip-10-0-2-44")
+			s.newPod(newHash, "b5j1s", "ip-10-0-3-19")
 			creating(s.pods[m3d])
 			creating(s.pods[b5j])
 		},
@@ -286,9 +306,154 @@ func (s *sim) script(fail bool) []func() {
 		func() {
 			s.remove(podName(stableHash, "q7m2x"))
 			s.remove(podName(stableHash, "h4n8v"))
-			s.status.Phase, s.status.Message, s.status.StableHash = model.PhaseHealthy, "", canaryHash
+			s.status.Phase, s.status.Message, s.status.StableHash = model.PhaseHealthy, "", newHash
 			s.endBackground()
-			s.event("Normal", "RolloutCompleted", "Rollout/"+app, "Rollout completed update to revision 8 ("+canaryHash+"): Completed all 5 canary steps")
+			s.event("Normal", "RolloutCompleted", "Rollout/"+app, "Rollout completed update to revision 8 ("+newHash+"): Completed all 5 canary steps")
+		},
+	)
+}
+
+// blueGreenScript returns a blue-green release: the preview revision comes up
+// next to the active one, a pre-promotion analysis checks it, the rollout
+// waits for promote, then the active service switches and the old revision
+// is scaled down after the delay.
+func (s *sim) blueGreenScript(fail bool) []func() {
+	ids := []string{"k2p9q", "w8x4n", "m3d7f", "b5j1s"}
+	nodes := []string{"ip-10-0-2-41", "ip-10-0-3-17", "ip-10-0-2-44", "ip-10-0-3-19"}
+	k2p, w8x := podName(newHash, ids[0]), podName(newHash, ids[1])
+	switched := func(svc, from, to string) {
+		s.event("Normal", "SwitchService", "Rollout/"+app, fmt.Sprintf("Switched selector for service '%s' from '%s' to '%s'", svc, from, to))
+	}
+	each := func(f func(p *model.Pod)) {
+		for _, id := range ids {
+			if p := s.pods[podName(newHash, id)]; p != nil {
+				f(p)
+			}
+		}
+	}
+
+	script := []func(){
+		func() {
+			s.event("Normal", "RolloutUpdated", "Rollout/"+app, "Rollout updated to revision 8")
+			s.scale(newHash, replicas)
+			s.status.PreviewHash = newHash
+			switched(s.status.PreviewService, "", newHash)
+		},
+		func() {
+			for i, id := range ids {
+				s.newPod(newHash, id, nodes[i])
+			}
+		},
+		func() {
+			each(creating)
+			s.event("Normal", "Pulling", "Pod/"+k2p, `Pulling image "`+newImage+`"`)
+		},
+		func() {
+			s.event("Normal", "Pulled", "Pod/"+k2p, `Successfully pulled image "`+newImage+`" in 2.904s (2.904s including waiting). Image size: 48213405 bytes.`)
+			each(func(p *model.Pod) { running(p, false) })
+			s.log(k2p, "starting checkout 1.42.0 (commit 3f9a1c2, go1.27.4)")
+			s.log(w8x, "starting checkout 1.42.0 (commit 3f9a1c2, go1.27.4)")
+			s.log(w8x, "warming product catalog cache (2.1 GB)")
+		},
+		func() {
+			each(func(p *model.Pod) { running(p, p.Name != w8x) })
+			s.event("Warning", "Unhealthy", "Pod/"+w8x, "Readiness probe failed: HTTP probe failed with statuscode: 503")
+			s.log(k2p, "listening on :8080")
+		},
+		func() {
+			s.event("Warning", "Unhealthy", "Pod/"+w8x, "Readiness probe failed: HTTP probe failed with statuscode: 503")
+			s.log(w8x, "catalog cache warm-up done in 9.8s")
+			s.log(w8x, "listening on :8080")
+		},
+		func() {
+			running(s.pods[w8x], true)
+			s.preRun = model.Analysis{Name: s.runName, Kind: "PrePromotion", Phase: "Running", Metrics: []model.AnalysisMetric{
+				{Name: "smoke-test", Phase: "Running", Value: "[0.99124378]", Values: []float64{0.99124378}, Measured: 1, Count: 3, Successful: 1},
+				{Name: "latency-p99", Phase: "Running", Value: "[0.18213]", Values: []float64{0.18213}, Measured: 1, Count: 3, Successful: 1},
+			}}
+			s.event("Normal", "AnalysisRunRunning", "Rollout/"+app, "PrePromotion Analysis Run '"+s.runName+"' Status New: 'Running' Previous: ''")
+			s.log(k2p, `GET /v1/orders/ord_8KD2 200 12ms (preview)`)
+		},
+	}
+
+	if fail {
+		return append(script,
+			func() {
+				sr, lat := &s.preRun.Metrics[0], &s.preRun.Metrics[1]
+				setValue(sr, "[0.91207734]")
+				setValue(lat, "[0.20147]")
+				sr.Measured, sr.Failed = 2, 1
+				lat.Measured, lat.Successful = 2, 2
+				s.log(w8x, `POST /v1/orders 502 3012ms error="payment-gateway: context deadline exceeded"`)
+			},
+			func() {
+				a := &s.preRun
+				sr, lat := &a.Metrics[0], &a.Metrics[1]
+				setValue(sr, "[0.90318822]")
+				sr.Phase, sr.Measured, sr.Failed = "Failed", 3, 2
+				lat.Phase = "Successful"
+				a.Phase, a.Message = "Failed", `Metric "smoke-test" assessed Failed due to failed (2) > failureLimit (1)`
+				s.status.Phase = model.PhaseAborted
+				s.status.Message = "RolloutAborted: Rollout aborted update to revision 8: " + a.Message
+				s.event("Warning", "AnalysisRunFailed", "Rollout/"+app, "PrePromotion Analysis Run '"+s.runName+"' Status New: 'Failed' Previous: 'Running'")
+				s.event("Warning", "RolloutAborted", "Rollout/"+app, "Rollout aborted update to revision 8")
+				s.scaleDownAt[newHash] = time.Now().Add(3 * s.step)
+			},
+			func() {},
+			func() {
+				delete(s.scaleDownAt, newHash)
+				s.scale(newHash, 0)
+				each(func(p *model.Pod) { s.terminate(p.Name) })
+			},
+			func() { each(func(p *model.Pod) { s.remove(p.Name) }) },
+		)
+	}
+
+	return append(script,
+		func() {
+			for i, v := range []string{"[0.99412907]", "[0.17604]"} {
+				m := &s.preRun.Metrics[i]
+				setValue(m, v)
+				m.Measured, m.Successful = 2, 2
+			}
+			s.log(w8x, `GET /v1/orders/ord_8KD3 200 14ms (preview)`)
+		},
+		func() {
+			a := &s.preRun
+			a.Phase = "Successful"
+			for i, v := range []string{"[0.99380112]", "[0.17122]"} {
+				m := &a.Metrics[i]
+				setValue(m, v)
+				m.Phase, m.Measured, m.Successful = "Successful", 3, 3
+			}
+			s.event("Normal", "AnalysisRunSuccessful", "Rollout/"+app, "PrePromotion Analysis Run '"+s.runName+"' Status New: 'Successful' Previous: 'Running'")
+			s.status.Paused, s.status.AwaitingPromotion = true, true
+			s.status.Phase, s.status.Message = model.PhasePaused, "BlueGreenPause"
+			s.event("Normal", "RolloutPaused", "Rollout/"+app, "Rollout is paused (BlueGreenPause)")
+		},
+		func() { s.log(k2p, `GET /v1/orders/ord_8KD4 200 11ms (preview, manual check)`) },
+		func() {
+			s.status.Paused, s.status.AwaitingPromotion = false, false
+			s.status.Phase, s.status.Message = model.PhaseHealthy, ""
+			s.status.ActiveHash, s.status.StableHash = newHash, newHash
+			switched(s.status.ActiveService, stableHash, newHash)
+			s.event("Normal", "RolloutResumed", "Rollout/"+app, "Rollout is resumed")
+			s.scaleDownAt[stableHash] = time.Now().Add(3 * s.step)
+			s.log(k2p, `POST /v1/orders 201 37ms order_id=ord_8KD5`)
+		},
+		func() { s.log(w8x, `POST /v1/orders 201 35ms order_id=ord_8KD6`) },
+		func() {
+			delete(s.scaleDownAt, stableHash)
+			s.scale(stableHash, 0)
+			for _, id := range []string{"q7m2x", "h4n8v", "c9t5r", "z2k6w"} {
+				s.terminate(podName(stableHash, id))
+			}
+		},
+		func() {
+			for _, id := range []string{"q7m2x", "h4n8v", "c9t5r", "z2k6w"} {
+				s.remove(podName(stableHash, id))
+			}
+			s.event("Normal", "RolloutCompleted", "Rollout/"+app, "Rollout completed update to revision 8 ("+newHash+"): Completed blueGreen update")
 		},
 	)
 }
@@ -339,7 +504,7 @@ func (s *sim) scale(hash string, n int32) {
 }
 
 func revision(hash string) int64 {
-	if hash == canaryHash {
+	if hash == newHash {
 		return 8
 	}
 	return 7
@@ -357,8 +522,8 @@ func (s *sim) addPod(hash, id, image string, created time.Time) *model.Pod {
 
 func (s *sim) newPod(hash, id, node string) {
 	image := stableImage
-	if hash == canaryHash {
-		image = canaryImage
+	if hash == newHash {
+		image = newImage
 	}
 	p := s.addPod(hash, id, image, time.Now())
 	p.Node, p.Scheduled = node, time.Now()
@@ -442,7 +607,7 @@ func (s *sim) snapshot() model.Snapshot {
 		Target: model.Target{Kind: "Rollout", Name: app, Namespace: ns, Selector: "app=" + app},
 	}
 	revs := map[string]*model.Revision{
-		canaryHash: {Name: app + "-" + canaryHash, Hash: canaryHash, Number: 8, Images: []string{canaryImage}, Created: time.Now().Add(-time.Minute)},
+		newHash:    {Name: app + "-" + newHash, Hash: newHash, Number: 8, Images: []string{newImage}, Created: time.Now().Add(-time.Minute)},
 		stableHash: {Name: app + "-" + stableHash, Hash: stableHash, Number: 7, Images: []string{stableImage}, Created: time.Now().Add(-73 * time.Hour)},
 	}
 	st := s.status
@@ -459,7 +624,7 @@ func (s *sim) snapshot() model.Snapshot {
 			st.Ready++
 			st.Available++
 		}
-		if p.Hash == canaryHash && !p.Deleting {
+		if p.Hash == newHash && !p.Deleting {
 			st.Updated++
 		}
 	}
@@ -469,20 +634,27 @@ func (s *sim) snapshot() model.Snapshot {
 		}
 		return snap.Pods[i].Name < snap.Pods[j].Name
 	})
-	for _, h := range []string{canaryHash, stableHash} {
+	for _, h := range []string{newHash, stableHash} {
 		r := revs[h]
 		r.Desired = s.desired[h]
-		switch h {
-		case st.StableHash:
+		r.ScaleDownAt = s.scaleDownAt[h]
+		switch {
+		case st.Strategy == "BlueGreen" && h == st.ActiveHash:
+			r.Role = model.RoleActive
+		case st.Strategy == "BlueGreen" && h == st.PreviewHash:
+			r.Role = model.RolePreview
+		case st.Strategy == "BlueGreen":
+			r.Role = model.RoleOld
+		case h == st.StableHash:
 			r.Role = model.RoleStable
-		case canaryHash:
+		case h == newHash:
 			r.Role = model.RoleCanary
 		default:
 			r.Role = model.RoleOld
 		}
 		snap.Revisions = append(snap.Revisions, *r)
 	}
-	for _, a := range []model.Analysis{s.stepRun, s.bgRun} { // newest first, as the cluster source lists them
+	for _, a := range []model.Analysis{s.preRun, s.stepRun, s.bgRun} { // newest first, as the cluster source lists them
 		if a.Name != "" {
 			a.Metrics = append([]model.AnalysisMetric(nil), a.Metrics...)
 			for i := range a.Metrics { // the sim keeps appending to its own copy

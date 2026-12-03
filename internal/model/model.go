@@ -88,6 +88,10 @@ type Revision struct {
 	Available int32     `json:"available"`
 	Created   time.Time `json:"created,omitzero"`
 	Role      string    `json:"role,omitempty"` // one of the Role* constants
+	// ScaleDownAt is when Argo scales this ReplicaSet down: the old active one
+	// after a blue-green promotion (or a canary with traffic routing), the
+	// preview one after an abort. Until then, going back to it is instant.
+	ScaleDownAt time.Time `json:"scaleDownAt,omitzero"`
 }
 
 // Event is a Kubernetes event related to the target.
@@ -160,8 +164,12 @@ type RolloutStatus struct {
 	StepDesc    string   `json:"stepDesc,omitempty"` // e.g. "setWeight: 20", "pause: 5m", "analysis"
 	Steps       []string `json:"steps,omitempty"`    // every canary step, described like StepDesc
 	Weight      int32    `json:"weight,omitempty"`   // current canary traffic weight
-	// PauseUntil is when the current timed pause step ends; zero otherwise.
+	// PauseUntil is when the current timed pause ends: a canary pause step, or
+	// a blue-green pause that auto-promotes. Zero otherwise.
 	PauseUntil time.Time `json:"pauseUntil,omitzero"`
+	// AwaitingPromotion: the rollout is paused until someone promotes it (an
+	// indefinite canary pause step, or a blue-green pause without auto-promotion).
+	AwaitingPromotion bool `json:"awaitingPromotion,omitempty"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	StableHash  string `json:"stableHash,omitempty"`
@@ -170,6 +178,8 @@ type RolloutStatus struct {
 	// Argo blue-green
 	ActiveService  string `json:"activeService,omitempty"`
 	PreviewService string `json:"previewService,omitempty"`
+	ActiveHash     string `json:"activeHash,omitempty"`  // revision the active service routes to
+	PreviewHash    string `json:"previewHash,omitempty"` // revision the preview service routes to
 
 	Analysis []Analysis `json:"analysis,omitempty"`
 	// AnalysisLimited: the rollout runs analysis but RBAC does not allow reading

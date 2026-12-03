@@ -34,7 +34,7 @@ func (p *plain) snapshot(s model.Snapshot) {
 	if p.last == nil {
 		p.header(s)
 	} else {
-		p.rolloutChanges(s.Time, p.last.Rollout, s.Rollout)
+		p.rolloutChanges(s.Time, p.last, &s)
 		p.revisionChanges(s.Time, p.last.Revisions, s.Revisions)
 		p.podChanges(s.Time, p.last.Pods, s.Pods)
 	}
@@ -76,10 +76,13 @@ func (p *plain) header(s model.Snapshot) {
 			parts = append(parts, fmt.Sprintf("weight %d%%", r.Weight))
 		}
 		if r.Paused {
-			parts = append(parts, "paused")
+			parts = append(parts, strings.Join(nonEmpty("paused", pauseText(r, s.Time)), ", "))
 		}
 	}
 	p.printf(s.Time, "%s", strings.Join(nonEmpty(parts...), " · "))
+	if rt := routesText(&s); rt != "" {
+		p.printf(s.Time, "services %s", rt)
+	}
 	if s.Rollout != nil && s.Rollout.Message != "" {
 		p.printf(s.Time, "message: %s", s.Rollout.Message)
 	}
@@ -101,7 +104,8 @@ func (p *plain) header(s model.Snapshot) {
 	}
 }
 
-func (p *plain) rolloutChanges(t time.Time, a, b *model.RolloutStatus) {
+func (p *plain) rolloutChanges(t time.Time, prev, cur *model.Snapshot) {
+	a, b := prev.Rollout, cur.Rollout
 	if b == nil {
 		return
 	}
@@ -120,15 +124,22 @@ func (p *plain) rolloutChanges(t time.Time, a, b *model.RolloutStatus) {
 	}
 	switch {
 	case b.Paused && !a.Paused:
-		ch = append(ch, "paused")
+		ch = append(ch, strings.Join(nonEmpty("paused", pauseText(b, t)), ", "))
+	case a.Paused && !b.Paused && a.AwaitingPromotion && !b.Failed():
+		ch = append(ch, "promoted")
 	case a.Paused && !b.Paused:
 		ch = append(ch, "resumed")
+	case b.AwaitingPromotion && !a.AwaitingPromotion:
+		ch = append(ch, "waiting for promote")
 	}
 	if a.Message != b.Message && b.Message != "" {
 		ch = append(ch, "message: "+b.Message)
 	}
 	if len(ch) > 0 {
 		p.printf(t, "rollout %s", strings.Join(nonEmpty(ch...), " · "))
+	}
+	if rt := routesText(cur); rt != routesText(prev) && rt != "" {
+		p.printf(t, "services %s", rt)
 	}
 	before := map[string]string{}
 	for _, an := range a.Analysis {
@@ -160,6 +171,9 @@ func (p *plain) revisionChanges(t time.Time, prev, cur []model.Revision) {
 		}
 		if o.Ready != r.Ready || o.Desired != r.Desired {
 			ch = append(ch, fmt.Sprintf("ready %d/%d → %d/%d", o.Ready, o.Desired, r.Ready, r.Desired))
+		}
+		if !r.ScaleDownAt.Equal(o.ScaleDownAt) && !r.ScaleDownAt.IsZero() {
+			ch = append(ch, scaleDownText(r))
 		}
 		if len(ch) > 0 {
 			p.printf(t, "revision %s %s", shortHash(r.Hash), strings.Join(ch, " · "))
@@ -216,7 +230,15 @@ func revisionText(r model.Revision) string {
 		parts = append(parts, fmt.Sprintf("#%d", r.Number))
 	}
 	parts = append(parts, imageTags(r.Images), fmt.Sprintf("ready %d/%d", r.Ready, r.Desired))
+	if !r.ScaleDownAt.IsZero() {
+		parts = append(parts, scaleDownText(r))
+	}
 	return strings.Join(nonEmpty(parts...), " ")
+}
+
+// scaleDownText is "scales down at 10:00:52", in the clock of the line prefix.
+func scaleDownText(r model.Revision) string {
+	return "scales down at " + r.ScaleDownAt.Format("15:04:05")
 }
 
 // podText is "checkout-7d9f8c6b5-x2x9q [7d9f8c6b5] Running 1/1 ready, 0 restarts, node-1",

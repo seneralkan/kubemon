@@ -49,6 +49,62 @@ func TestPauseText(t *testing.T) {
 	if got := pauseText(r, t0.Add(2*time.Minute)); got != "resuming" {
 		t.Errorf("past the end: %q", got)
 	}
+	bg := &model.RolloutStatus{Strategy: "BlueGreen", Paused: true, PauseUntil: t0.Add(30 * time.Second)}
+	if got := pauseText(bg, t0); got != "promotes in 30s" {
+		t.Errorf("blue-green auto-promotion: %q", got)
+	}
+	if got := pauseText(&model.RolloutStatus{Paused: true, AwaitingPromotion: true}, t0); got != "waiting for promote" {
+		t.Errorf("awaiting promotion: %q", got)
+	}
+	if got := pauseText(&model.RolloutStatus{AwaitingPromotion: true}, t0); got != "" {
+		t.Errorf("not paused: %q", got)
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	s := blueGreenSnapshot(0)
+	if got, want := routesText(&s), "active svc/checkout-active → def34 · preview svc/checkout-preview → abc12"; got != want {
+		t.Errorf("routesText = %q, want %q", got, want)
+	}
+	got := ansi.Strip(strings.Join(routeLines(&s), "\n"))
+	want := "active   svc/checkout-active   → def34  #11  2/2 ready\n" +
+		"preview  svc/checkout-preview  → abc12  #12  2/2 ready"
+	if got != want {
+		t.Errorf("routeLines:\n%s\nwant:\n%s", got, want)
+	}
+
+	s.Rollout.PreviewService, s.Rollout.ActiveHash = "", "gone9" // no preview service, an unseen ReplicaSet
+	if got, want := ansi.Strip(strings.Join(routeLines(&s), "\n")), "active   svc/checkout-active  → gone9\npreview  no service           → abc12  #12  2/2 ready"; got != want {
+		t.Errorf("routeLines:\n%s\nwant:\n%s", got, want)
+	}
+	if c := canarySnapshot(0); routes(&c) != nil {
+		t.Errorf("a canary has no routes")
+	}
+}
+
+func TestPromoteHint(t *testing.T) {
+	s := blueGreenSnapshot(0)
+	if got := promoteHint(&s); got != "promote: kubectl argo rollouts promote checkout -n shop" {
+		t.Errorf("promoteHint = %q", got)
+	}
+	s.Rollout.AwaitingPromotion = false
+	if got := promoteHint(&s); got != "" {
+		t.Errorf("not awaiting: %q", got)
+	}
+}
+
+func TestScaleDownLines(t *testing.T) {
+	s := promoted(blueGreenSnapshot(0))
+	if got := ansi.Strip(strings.Join(scaleDownLines(s.Revisions, at(8)), "\n")); got != "old def34 #11 scales down in 22s · rollback is instant until then" {
+		t.Errorf("scaleDownLines = %q", got)
+	}
+	if got := ansi.Strip(strings.Join(scaleDownLines(s.Revisions, at(31)), "\n")); got != "old def34 #11 scaling down" {
+		t.Errorf("past the deadline: %q", got)
+	}
+	s.Revisions[1].Desired = 0
+	if got := scaleDownLines(s.Revisions, at(8)); got != nil {
+		t.Errorf("scaled down already: %q", got)
+	}
 }
 
 func TestTrafficBar(t *testing.T) {

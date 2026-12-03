@@ -57,3 +57,37 @@ func canarySnapshot(sec int) model.Snapshot {
 		},
 	}
 }
+
+// blueGreenSnapshot is a blue-green rollout paused for promote: preview
+// abc12 is ready next to active def34.
+func blueGreenSnapshot(sec int) model.Snapshot {
+	return model.Snapshot{
+		Time:   at(sec),
+		Target: model.Target{Kind: "Rollout", Name: "checkout", Namespace: "shop"},
+		Rollout: &model.RolloutStatus{
+			Kind: "Rollout", Strategy: "BlueGreen", Phase: model.PhasePaused, Message: "BlueGreenPause",
+			Paused: true, AwaitingPromotion: true, Desired: 2, Ready: 2,
+			ActiveService: "checkout-active", PreviewService: "checkout-preview", ActiveHash: "def34", PreviewHash: "abc12",
+		},
+		Revisions: []model.Revision{
+			{Hash: "abc12", Number: 12, Images: []string{"reg.io/team/checkout:v2"}, Desired: 2, Ready: 2, Role: model.RolePreview},
+			{Hash: "def34", Number: 11, Images: []string{"reg.io/team/checkout:v1"}, Desired: 2, Ready: 2, Role: model.RoleActive},
+		},
+		Pods: []model.Pod{
+			runningPod("checkout-abc12-a", "abc12"), runningPod("checkout-abc12-b", "abc12"),
+			runningPod("checkout-def34-a", "def34"), runningPod("checkout-def34-b", "def34"),
+		},
+	}
+}
+
+// promoted is s after the promotion: both services on abc12, def34 waiting
+// for its scale-down deadline.
+func promoted(s model.Snapshot) model.Snapshot {
+	r := *s.Rollout
+	r.Phase, r.Message, r.Paused, r.AwaitingPromotion, r.ActiveHash = model.PhaseHealthy, "", false, false, "abc12"
+	s.Rollout = &r
+	s.Revisions = []model.Revision{s.Revisions[0], s.Revisions[1]}
+	s.Revisions[0].Role = model.RoleActive
+	s.Revisions[1].Role, s.Revisions[1].ScaleDownAt = model.RoleOld, s.Time.Add(30*time.Second)
+	return s
+}
