@@ -87,6 +87,9 @@ func (p *plain) header(s model.Snapshot) {
 		for _, a := range s.Rollout.Analysis {
 			p.printf(s.Time, "%s", analysisText(a))
 		}
+		if s.Rollout.AnalysisLimited {
+			p.printf(s.Time, "%s", analysisLimitedText)
+		}
 	}
 	for _, r := range s.Revisions {
 		if visibleRevision(r) {

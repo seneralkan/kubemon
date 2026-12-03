@@ -65,7 +65,7 @@ func (s *deploymentSource) Start(ctx context.Context, notify func()) error {
 	return nil
 }
 
-func (s *deploymentSource) Status(rs []*appsv1.ReplicaSet, pods []model.Pod) (*model.RolloutStatus, []model.Revision) {
+func (s *deploymentSource) Status(rs []*appsv1.ReplicaSet, pods []model.Pod, _ []model.Event) (*model.RolloutStatus, []model.Revision) {
 	var d *appsv1.Deployment
 	if s.lister != nil {
 		d, _ = s.lister.Deployments(s.target.Namespace).Get(s.target.Name)

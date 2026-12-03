@@ -112,7 +112,7 @@ func TestTUIFitsHeightAndScrolls(t *testing.T) {
 	key(m, "tab")
 	key(m, "tab")
 	v = m.View()
-	assertContains(t, v, "▸ LOGS", "  PODS 33")
+	assertContains(t, v, "▸ LOGS", "─ PODS 33 ")
 	key(m, "pgup")
 	if strings.Contains(m.View(), "line 39") {
 		t.Errorf("pgup on logs should scroll away from the tail:\n%s", m.View())
@@ -244,7 +244,7 @@ func TestTUIPansLongLines(t *testing.T) {
 	if strings.Contains(v, "[p/app]") {
 		t.Errorf("the panned logs should hide the line's start:\n%s", v)
 	}
-	assertContains(t, v, "  checkout-") // other panels stay put
+	assertContains(t, v, "│   ● checkout-def34-a") // other panels stay put
 
 	for range 20 {
 		key(m, "left")

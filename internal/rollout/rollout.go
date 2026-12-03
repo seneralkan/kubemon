@@ -30,8 +30,9 @@ type Source interface {
 	// notify on every change, and returns once caches are synced.
 	Start(ctx context.Context, notify func()) error
 	// Status computes release progress from the target object plus the
-	// ReplicaSets and pods the caller's watcher sees for Target().Selector.
-	Status(rs []*appsv1.ReplicaSet, pods []model.Pod) (*model.RolloutStatus, []model.Revision)
+	// ReplicaSets and pods the caller's watcher sees for Target().Selector,
+	// and the events of the target and the objects it creates, oldest first.
+	Status(rs []*appsv1.ReplicaSet, pods []model.Pod, events []model.Event) (*model.RolloutStatus, []model.Revision)
 }
 
 const (

@@ -205,7 +205,7 @@ func (m *tuiModel) panBy(dir int) {
 	p, h := ps[m.focus], m.heights(len(m.header()), ps)[m.focus]
 	start, end := window(p, h, m.scroll[m.focus])
 	step := max(m.width/4, 8)
-	m.hscroll[m.focus] = min(max(m.hscroll[m.focus]+dir*step, 0), panLimit(p.render(start, end), m.width))
+	m.hscroll[m.focus] = min(max(m.hscroll[m.focus]+dir*step, 0), panLimit(p.render(start, end), m.innerWidth()))
 }
 
 // panLimit is how far lines can shift left: until the widest one ends at the
@@ -223,8 +223,8 @@ func (m *tuiModel) wrapped(i int) bool { return m.wrapWidth() > 0 && i != panelP
 
 // wrapWidth is the width events and logs wrap at, or 0 when they don't.
 func (m *tuiModel) wrapWidth() int {
-	if m.wrap && m.width > 0 {
-		return m.width
+	if m.wrap {
+		return m.innerWidth()
 	}
 	return 0
 }
@@ -252,6 +252,7 @@ func (m *tuiModel) View() string {
 		return "kubemon: waiting for the first snapshot…"
 	}
 	out := m.header()
+	inner := m.innerWidth()
 	ps := m.panels()
 	hs := m.heights(len(out), ps)
 	for i, p := range ps {
@@ -259,8 +260,8 @@ func (m *tuiModel) View() string {
 		start, end := window(p, h, m.scroll[i])
 		lines := p.render(start, end)
 		pan := 0
-		if !m.wrapped(i) && m.width > 0 {
-			pan = min(m.hscroll[i], panLimit(lines, m.width))
+		if !m.wrapped(i) && inner > 0 {
+			pan = min(m.hscroll[i], panLimit(lines, inner))
 		}
 		if pan > 0 {
 			for j := range lines {
@@ -275,13 +276,13 @@ func (m *tuiModel) View() string {
 		if pan > 0 {
 			title += fmt.Sprintf(" · col %d", pan+1)
 		}
+		accent := colorDim
 		if i == m.focus {
-			title = styleBold.Render("▸ " + title)
+			accent, title = colorFocus, styleBold.Foreground(colorFocus).Render("▸ "+title)
 		} else {
-			title = styleDim.Render("  " + title)
+			title = styleDim.Render(title)
 		}
-		out = append(out, title)
-		out = append(out, lines...)
+		out = append(out, box(title, "", lines, inner, accent)...)
 	}
 	out = append(out, styleDim.Render("tab focus · ↑/↓ pgup/pgdn scroll · ←/→ pan · w wrap · e warnings only · q quit"))
 
@@ -297,6 +298,15 @@ func (m *tuiModel) View() string {
 	return strings.Join(out, "\n")
 }
 
+// innerWidth is the width inside a box's border and padding, or 0 before the
+// terminal size is known.
+func (m *tuiModel) innerWidth() int {
+	if m.width <= 0 {
+		return 0
+	}
+	return max(m.width-4, 10)
+}
+
 // heights splits the rows left under the header between the panels: each gets
 // an equal share, and rows a panel does not need go to the others in order.
 func (m *tuiModel) heights(headerRows int, ps []panel) []int {
@@ -307,7 +317,7 @@ func (m *tuiModel) heights(headerRows int, ps []panel) []int {
 		}
 		return hs
 	}
-	avail := max(m.height-headerRows-len(ps)-1, 0) // panel titles and footer
+	avail := max(m.height-headerRows-2*len(ps)-1, 0) // panel borders and footer
 	share := avail / len(ps)
 	for i, p := range ps {
 		hs[i] = min(p.n, share)
@@ -321,12 +331,21 @@ func (m *tuiModel) heights(headerRows int, ps []panel) []int {
 	return hs
 }
 
+// header is the release at a glance, framed in the phase's color: the step
+// timeline, where traffic goes, the analysis runs and the revisions.
 func (m *tuiModel) header() []string {
 	s := m.snap
+	inner := m.innerWidth()
 	elapsed := m.now.Sub(m.start).Truncate(time.Second)
-	top := []string{styleBold.Render("kubemon"), targetText(s.Target)}
+	title := strings.Join(nonEmpty(styleBold.Render("kubemon"), targetText(s.Target)), " ")
+	right := styleDim.Render("elapsed " + elapsed.String())
+	accent := colorDim
+	var lines []string
 	if r := s.Rollout; r != nil {
-		top = append(top, r.Strategy, phaseBadge(r.Phase))
+		title += " " + styleDim.Render("·") + " " + r.Strategy
+		right = phaseBadge(r.Phase) + " " + right
+		accent = phaseColor(r.Phase)
+		lines = m.rolloutLines(r, inner)
 	} else {
 		ready, total := 0, 0
 		for _, p := range s.Pods {
@@ -337,37 +356,57 @@ func (m *tuiModel) header() []string {
 				}
 			}
 		}
-		top = append(top, fmt.Sprintf("%d/%d pods ready", ready, total))
+		lines = append(lines, fmt.Sprintf("%d/%d pods ready", ready, total))
 	}
-	top = append(top, styleDim.Render("elapsed "+elapsed.String()))
-	lines := []string{strings.Join(nonEmpty(top...), "  ")}
+	return box(title, right, append(lines, revisionLines(s)...), inner, accent)
+}
 
-	if r := s.Rollout; r != nil {
-		var prog []string
-		if st := stepText(r); st != "" {
-			prog = append(prog, st)
-		}
-		if isCanary(r) {
-			prog = append(prog, fmt.Sprintf("weight %d%%", r.Weight))
-		}
-		if r.Paused {
-			prog = append(prog, styleYellow.Render("paused"))
-		}
-		if len(prog) > 0 {
-			lines = append(lines, strings.Join(prog, " · "))
-		}
-		if r.Message != "" {
-			style := styleYellow
-			if r.Phase == model.PhaseHealthy {
-				style = styleDim
-			}
-			lines = append(lines, style.Render(r.Message))
-		}
-		for _, a := range r.Analysis {
-			lines = append(lines, sevStyle(analysisSeverity(a)).Render(analysisText(a)))
-		}
+func (m *tuiModel) rolloutLines(r *model.RolloutStatus, width int) []string {
+	var lines []string
+	if tl := stepTimeline(r, width); tl != "" {
+		lines = append(lines, tl)
 	}
+	var prog []string
+	if st := stepText(r); st != "" {
+		prog = append(prog, st)
+	}
+	if isCanary(r) {
+		prog = append(prog, fmt.Sprintf("weight %d%%", r.Weight))
+	}
+	if r.Paused {
+		prog = append(prog, styleYellow.Render(strings.Join(nonEmpty("paused", pauseText(r, m.now)), ", ")))
+	}
+	if len(prog) > 0 {
+		lines = append(lines, strings.Join(prog, " · "))
+	}
+	if b := trafficBar(r, width); b != "" {
+		lines = append(lines, b)
+	}
+	if r.Message != "" {
+		style := styleYellow
+		switch {
+		case r.Phase == model.PhaseHealthy:
+			style = styleDim
+		case r.Failed():
+			style = styleRed
+		}
+		lines = append(lines, style.Render(sanitize(r.Message)))
+	}
+	for _, a := range r.Analysis {
+		lines = append(lines, analysisCard(a)...)
+	}
+	if r.AnalysisLimited {
+		lines = append(lines, styleDim.Render(analysisLimitedText))
+	}
+	return lines
+}
 
+// revisionLines lists the visible revisions with a dot per pod.
+func revisionLines(s *model.Snapshot) []string {
+	byHash := map[string][]model.Pod{}
+	for _, p := range s.Pods {
+		byHash[p.Hash] = append(byHash[p.Hash], p)
+	}
 	var rows [][]string
 	var revs []model.Revision
 	for _, r := range s.Revisions {
@@ -376,32 +415,24 @@ func (m *tuiModel) header() []string {
 			rows = append(rows, []string{r.Role, shortHash(r.Hash), revNumber(r), imageTags(r.Images), fmt.Sprintf("%d/%d", r.Ready, r.Desired)})
 		}
 	}
-	if len(rows) > 0 {
-		lines = append(lines, "", styleDim.Render("  REVISIONS"))
-		align(rows)
-		for i, r := range revs {
-			ready := styleYellow
-			if r.Ready == r.Desired {
-				ready = styleGreen
-			}
-			c := rows[i]
-			lines = append(lines, "  "+styleBold.Render(c[0])+"  "+c[1]+"  "+c[2]+"  "+c[3]+"  "+ready.Render(c[4]))
-		}
+	if len(rows) == 0 {
+		return nil
 	}
-	return append(lines, "")
+	lines := []string{styleDim.Render("REVISIONS")}
+	align(rows)
+	for i, r := range revs {
+		ready := styleYellow
+		if r.Ready == r.Desired {
+			ready = styleGreen
+		}
+		c := rows[i]
+		lines = append(lines, styleBold.Render(c[0])+"  "+c[1]+"  "+c[2]+"  "+c[3]+"  "+ready.Render(c[4])+"  "+podDots(byHash[r.Hash]))
+	}
+	return lines
 }
 
 func phaseBadge(phase string) string {
-	bg := lipgloss.Color("7")
-	switch phase {
-	case model.PhaseHealthy:
-		bg = "2"
-	case model.PhaseProgressing, model.PhasePaused:
-		bg = "3"
-	case model.PhaseDegraded, model.PhaseAborted:
-		bg = "1"
-	}
-	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(bg).Padding(0, 1).Render(phase)
+	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(phaseColor(phase)).Padding(0, 1).Render(phase)
 }
 
 func revNumber(r model.Revision) string {
@@ -456,6 +487,7 @@ func (m *tuiModel) wrappedLogs(width int) []string {
 // (group), a pod (cells), or why the pod above is not ready (why).
 type podRow struct {
 	group string
+	dots  string // the group's pods, one dot each
 	cells []string
 	pod   model.Pod
 	why   string
@@ -492,7 +524,7 @@ func (m *tuiModel) podRows() []podRow {
 	var rows []podRow
 	var cells [][]string
 	for _, g := range groups {
-		rows = append(rows, podRow{group: g.title})
+		rows = append(rows, podRow{group: g.title, dots: podDots(g.pods)})
 		for _, p := range g.pods {
 			c := []string{p.Name, p.Status, fmt.Sprintf("%d/%d", p.Ready, p.Total), restartText(p, m.now), since(p.Created, m.now), p.Node}
 			cells = append(cells, c)
@@ -517,11 +549,11 @@ func renderPodRows(rows []podRow) []string {
 			if r.pod.Restarts > 0 {
 				restarts = styleYellow.Render(restarts)
 			}
-			lines[i] = "  " + c[0] + "  " + sevStyle(podSeverity(r.pod)).Render(c[1]) + "  " + c[2] + "  " + restarts + "  " + c[4] + "  " + styleDim.Render(c[5])
+			lines[i] = "  " + podDot(r.pod) + " " + c[0] + "  " + sevStyle(podSeverity(r.pod)).Render(c[1]) + "  " + c[2] + "  " + restarts + "  " + c[4] + "  " + styleDim.Render(c[5])
 		case r.why != "":
 			lines[i] = styleDim.Render("    └ " + r.why)
 		default:
-			lines[i] = styleDim.Render("── " + r.group)
+			lines[i] = styleDim.Render("── "+r.group) + "  " + r.dots
 		}
 	}
 	return lines
@@ -559,9 +591,12 @@ func (m *tuiModel) visibleEvents() []model.Event {
 func renderEvents(evs []model.Event, width int) []string {
 	var lines []string
 	for _, e := range evs {
-		rows := wrapRows(e.Time.Format("15:04:05")+" "+eventText(e), width)
+		ts, icon := e.Time.Format("15:04:05"), eventIcon(e)
+		rows := wrapRows(ts+" "+icon+" "+eventText(e), width)
 		if e.Type == "Warning" {
 			rows = styleRows(rows, styleRed)
+		} else if p := ts + " " + icon; strings.HasPrefix(rows[0], p) {
+			rows[0] = styleDim.Render(ts) + " " + styleCyan.Render(icon) + rows[0][len(p):]
 		}
 		lines = append(lines, rows...)
 	}
@@ -590,7 +625,12 @@ func logRows(l logs.Line, width int) []string {
 	}
 	rows := wrapRows(prefix+" "+text, width)
 	n := min(len(prefix), len(rows[0])) // pod and container names are ASCII
-	rows[0] = lipgloss.NewStyle().Foreground(podColor(l.Pod)).Render(rows[0][:n]) + rows[0][n:]
+	rest := rows[0][n:]
+	if st, ok := levelStyle(text); ok {
+		rest = st.Render(rest)
+		styleRows(rows[1:], st)
+	}
+	rows[0] = lipgloss.NewStyle().Foreground(podColor(l.Pod)).Render(rows[0][:n]) + rest
 	return rows
 }
 

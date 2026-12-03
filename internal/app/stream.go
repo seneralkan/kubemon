@@ -92,7 +92,8 @@ func Stream(ctx context.Context, cfg Config) (<-chan model.Snapshot, error) {
 				seen[r.Name] = true
 			}
 			if cfg.Source != nil {
-				snap.Rollout, snap.Revisions = cfg.Source.Status(rs, snap.Pods)
+				// All events, not only recent ones: an AnalysisRun may have started before kubemon.
+				snap.Rollout, snap.Revisions = cfg.Source.Status(rs, snap.Pods, w.Events(time.Time{}, related, 0))
 			} else {
 				snap.Revisions = rollout.GroupRevisions(rs, snap.Pods)
 			}
