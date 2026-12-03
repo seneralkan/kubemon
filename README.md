@@ -6,7 +6,7 @@ A command line tool for monitoring kubernetes resources while deploying releases
 
 kubemon shows one release live, in a single view:
 
-- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message.
+- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message. Without RBAC to read `analysisruns.argoproj.io`, kubemon rebuilds each run's phase and its completed metrics from the Rollout's status and Argo's events, and says that metric values are hidden.
 - **Pods grouped by revision**, so you can see which pods are new and which are old. Each pod shows a kubectl-accurate status such as `CrashLoopBackOff` or `Init:0/1`, its ready count, restarts with the last termination reason (`OOMKilled, exit 137`), and why it is not ready.
 - **Events of the target only**: probe failures, scheduling, back-off, image pulls.
 - **Logs of the new revision's pods**, followed as they start. A crashed container's previous logs are fetched automatically.

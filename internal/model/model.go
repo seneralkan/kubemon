@@ -162,6 +162,9 @@ type RolloutStatus struct {
 	PreviewService string `json:"previewService,omitempty"`
 
 	Analysis []Analysis `json:"analysis,omitempty"`
+	// AnalysisLimited: the rollout runs analysis but RBAC does not allow reading
+	// AnalysisRuns, so Analysis comes from events: phases only, no metric values.
+	AnalysisLimited bool `json:"analysisLimited,omitempty"`
 }
 
 // Done reports a finished, healthy release.

@@ -366,6 +366,9 @@ func (m *tuiModel) header() []string {
 		for _, a := range r.Analysis {
 			lines = append(lines, sevStyle(analysisSeverity(a)).Render(analysisText(a)))
 		}
+		if r.AnalysisLimited {
+			lines = append(lines, styleDim.Render(analysisLimitedText))
+		}
 	}
 
 	var rows [][]string

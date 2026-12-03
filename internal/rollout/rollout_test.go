@@ -3,6 +3,7 @@ package rollout
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -227,7 +228,7 @@ func TestStartDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := []*appsv1.ReplicaSet{replicaSet("web-a", "a", 1, 3, "web", t0)}
-	st, revs := src.Status(rs, nil)
+	st, revs := src.Status(rs, nil, nil)
 	if st.Phase != model.PhaseHealthy || st.CurrentHash != "a" || names(revs) != "web-a=new" {
 		t.Errorf("status = %+v, revisions %s", st, names(revs))
 	}
@@ -240,16 +241,21 @@ func TestStartDeployment(t *testing.T) {
 
 func TestStartRollout(t *testing.T) {
 	ro := rolloutObj("web", nil, map[string]any{"phase": "Healthy", "observedGeneration": "4", "currentPodHash": "h2", "stableRS": "h2"})
+	_ = unstructured.SetNestedSlice(ro.Object, []any{map[string]any{"analysis": map[string]any{}}}, "spec", "strategy", "canary", "steps")
 	run := analysisRun("web-h2-1", "web", "h2", t0, map[string]any{"phase": "Successful"})
 	other := analysisRun("api-h2-1", "api", "h2", t0, map[string]any{"phase": "Failed"})
+	events := []model.Event{{Object: "Rollout/web", Reason: "AnalysisRunSuccessful",
+		Message: "Step Analysis Run 'web-h2-1-0' Status New: 'Successful' Previous: 'Running'"}}
 
 	for _, tt := range []struct {
 		name         string
 		clients      *kube.Clients
 		wantAnalysis int
+		wantLimited  bool
 	}{
 		{name: "with analysis runs", clients: newClients(nil, ro.DeepCopy(), run.DeepCopy(), other.DeepCopy()), wantAnalysis: 1},
 		{name: "analysisrun CRD missing", clients: noAnalysisCRD(newClients(nil, ro.DeepCopy())), wantAnalysis: 0},
+		{name: "analysisruns forbidden", clients: forbidAnalysisRuns(newClients(nil, ro.DeepCopy(), run.DeepCopy())), wantAnalysis: 1, wantLimited: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src, err := Resolve(context.Background(), tt.clients, ns, "web")
@@ -261,11 +267,73 @@ func TestStartRollout(t *testing.T) {
 			if err := src.Start(ctx, func() {}); err != nil {
 				t.Fatal(err)
 			}
-			st, _ := src.Status(nil, nil)
-			if st.Phase != model.PhaseHealthy || len(st.Analysis) != tt.wantAnalysis {
-				t.Errorf("phase %s, analysis %+v", st.Phase, st.Analysis)
+			st, _ := src.Status(nil, nil, events)
+			if st.Phase != model.PhaseHealthy || len(st.Analysis) != tt.wantAnalysis || st.AnalysisLimited != tt.wantLimited {
+				t.Errorf("phase %s, analysis %+v, limited %v", st.Phase, st.Analysis, st.AnalysisLimited)
 			}
 		})
+	}
+}
+
+func forbidAnalysisRuns(c *kube.Clients) *kube.Clients {
+	c.Dynamic.(*dynfake.FakeDynamicClient).PrependReactor("*", "analysisruns", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "argoproj.io", Resource: "analysisruns"}, "", errors.New("denied"))
+	})
+	return c
+}
+
+// TestEventAnalyses rebuilds AnalysisRuns from what a user without AnalysisRun
+// RBAC can read; the messages are the ones Argo Rollouts records.
+func TestEventAnalyses(t *testing.T) {
+	ev := func(obj, msg string) model.Event { return model.Event{Object: obj, Message: msg} }
+	tests := []struct {
+		name   string
+		status map[string]any
+		events []model.Event
+		want   []model.Analysis
+	}{{
+		name: "background run aborts the rollout",
+		events: []model.Event{
+			ev("Rollout/web", "Background Analysis Run 'web-h2-84' Status New: 'Running' Previous: ''"),
+			ev("AnalysisRun/web-h2-84", "Metric 'response-time' Completed. Result: Error"),
+			ev("AnalysisRun/web-h2-84", "Metric 'error-rate' Completed. Result: Successful"),
+			ev("AnalysisRun/web-h2-84", "Analysis Completed. Result: Error"),
+			ev("Rollout/web", "Background Analysis Run 'web-h2-84' Status New: 'Error' Previous: 'Running'"),
+		},
+		want: []model.Analysis{{Name: "web-h2-84", Kind: "Background", Phase: "Error", Metrics: []model.AnalysisMetric{
+			{Name: "response-time", Phase: "Error"}, {Name: "error-rate", Phase: "Successful"}}}},
+	}, {
+		name: "older revision, other rollout and unrelated messages are ignored",
+		events: []model.Event{
+			ev("Rollout/web", "Step Analysis Run 'web-h1-83-1' Status New: 'Failed' Previous: 'Running'"),
+			ev("AnalysisRun/web-h1-83-1", "Metric 'error-rate' Completed. Result: Failed"),
+			ev("Rollout/web-api", "Step Analysis Run 'web-api-h2-3-1' Status New: 'Running' Previous: ''"),
+			ev("Rollout/web", "Rollout updated to revision 84"),
+		},
+	}, {
+		name:   "the rollout's run status is newer than events; kind from the name",
+		status: map[string]any{"canary": map[string]any{"currentStepAnalysisRunStatus": map[string]any{"name": "web-h2-84-3", "status": "Inconclusive", "message": "metric assessed Inconclusive"}}},
+		events: []model.Event{
+			ev("AnalysisRun/web-h2-84-1", "Metric 'error-rate' Completed. Result: Successful"),
+			ev("AnalysisRun/web-h2-84-pre", "Analysis Completed. Result: Successful"),
+			ev("Rollout/web", "Step Analysis Run 'web-h2-84-3' Status New: 'Running' Previous: ''"),
+		},
+		want: []model.Analysis{
+			{Name: "web-h2-84-3", Kind: "Step", Phase: "Inconclusive", Message: "metric assessed Inconclusive"},
+			{Name: "web-h2-84-pre", Kind: "PrePromotion", Phase: "Successful"},
+			{Name: "web-h2-84-1", Kind: "Step", Phase: "Running", Metrics: []model.AnalysisMetric{{Name: "error-rate", Phase: "Successful"}}},
+		},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := eventAnalyses(rolloutObj("web", nil, tt.status), "h2", tt.events)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+	if got := eventAnalyses(rolloutObj("web", nil, nil), "", []model.Event{ev("AnalysisRun/web--1", "Analysis Completed. Result: Error")}); got != nil {
+		t.Errorf("no current hash: got %+v", got)
 	}
 }
 

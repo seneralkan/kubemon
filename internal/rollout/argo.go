@@ -3,6 +3,7 @@ package rollout
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +36,9 @@ type rolloutSource struct {
 	target model.Target
 	// set by Start
 	rollouts cache.GenericNamespaceLister
-	runs     cache.GenericNamespaceLister // nil when the AnalysisRun CRD is not served
+	runs     cache.GenericNamespaceLister // nil when the AnalysisRun CRD is not served or not readable
+	// runsForbidden: RBAC hides AnalysisRuns, so they are rebuilt from events.
+	runsForbidden bool
 }
 
 func newRolloutSource(ctx context.Context, c *kube.Clients, u *unstructured.Unstructured) (*rolloutSource, error) {
@@ -131,8 +134,11 @@ func (s *rolloutSource) Start(ctx context.Context, notify func()) error {
 		}
 		runs = arInf.Lister().ByNamespace(ns)
 		factories = append(factories, all)
-	case apierrors.IsNotFound(err) || apierrors.IsForbidden(err):
-		// AnalysisRuns not served or not readable: analysis is optional.
+	case apierrors.IsForbidden(err):
+		// Many teams may read Rollouts but not AnalysisRuns: fall back to events.
+		s.runsForbidden = true
+	case apierrors.IsNotFound(err):
+		// AnalysisRuns not served: analysis is optional.
 	default:
 		return fmt.Errorf("list analysisruns: %w", err)
 	}
@@ -152,7 +158,7 @@ func (s *rolloutSource) Start(ctx context.Context, notify func()) error {
 	return nil
 }
 
-func (s *rolloutSource) Status(rs []*appsv1.ReplicaSet, pods []model.Pod) (*model.RolloutStatus, []model.Revision) {
+func (s *rolloutSource) Status(rs []*appsv1.ReplicaSet, pods []model.Pod, events []model.Event) (*model.RolloutStatus, []model.Revision) {
 	var u *unstructured.Unstructured
 	if s.rollouts != nil {
 		if obj, err := s.rollouts.Get(s.target.Name); err == nil {
@@ -172,7 +178,12 @@ func (s *rolloutSource) Status(rs []*appsv1.ReplicaSet, pods []model.Pod) (*mode
 			}
 		}
 	}
-	return rolloutStatus(u, runs, rs, pods)
+	st, revs := rolloutStatus(u, runs, rs, pods)
+	if s.runsForbidden {
+		st.Analysis = eventAnalyses(u, st.CurrentHash, events)
+		st.AnalysisLimited = usesAnalysis(u.Object)
+	}
+	return st, revs
 }
 
 // rolloutStatus reads an Argo Rollout, its AnalysisRuns and ReplicaSets.
@@ -503,4 +514,135 @@ func num(obj map[string]any, path ...string) int64 {
 func str(obj map[string]any, path ...string) string {
 	s, _, _ := unstructured.NestedString(obj, path...)
 	return s
+}
+
+// Messages Argo records for AnalysisRuns: on the Rollout when a run changes
+// phase ("Background Analysis Run 'web-h2-4' Status New: 'Error' Previous:
+// 'Running'"), on the run when a metric completes ("Metric 'error-rate'
+// Completed. Result: Successful") and when the run completes ("Analysis
+// Completed. Result: Error").
+var (
+	runPhaseEvent    = regexp.MustCompile(`^(?:(\w+) )?Analysis Run '([^']+)' Status New: '(\w*)'`)
+	metricPhaseEvent = regexp.MustCompile(`^Metric '([^']+)' Completed\. Result: (\w+)`)
+	runDoneEvent     = regexp.MustCompile(`^Analysis Completed\. Result: (\w+)`)
+)
+
+// eventAnalyses rebuilds the AnalysisRuns of the current revision when RBAC
+// does not allow reading them: from the run status the Rollout keeps and the
+// events Argo records. Metric values and measurement counts are in neither.
+// events are oldest first; the result is newest first, like analyses.
+func eventAnalyses(u *unstructured.Unstructured, hash string, events []model.Event) []model.Analysis {
+	if hash == "" {
+		return nil
+	}
+	// Argo names a run <rollout>-<pod hash>-<revision>[-<step>|-pre|-post].
+	prefix := u.GetName() + "-" + hash + "-"
+	byName := map[string]*model.Analysis{}
+	var order []string
+	run := func(name string) *model.Analysis {
+		if a := byName[name]; a != nil {
+			return a
+		}
+		a := &model.Analysis{Name: name, Kind: runKind(strings.TrimPrefix(name, prefix)), Phase: "Running"}
+		byName[name] = a
+		order = append(order, name)
+		return a
+	}
+	for _, e := range events {
+		kind, name, _ := strings.Cut(e.Object, "/")
+		switch {
+		case kind == kindRollout && name == u.GetName():
+			m := runPhaseEvent.FindStringSubmatch(e.Message)
+			if m == nil || !strings.HasPrefix(m[2], prefix) {
+				continue
+			}
+			a := run(m[2])
+			if m[1] != "" {
+				a.Kind = m[1]
+			}
+			if m[3] != "" {
+				a.Phase = m[3]
+			}
+		case kind == "AnalysisRun" && strings.HasPrefix(name, prefix):
+			if m := metricPhaseEvent.FindStringSubmatch(e.Message); m != nil {
+				setMetricPhase(run(name), m[1], m[2])
+			} else if m := runDoneEvent.FindStringSubmatch(e.Message); m != nil {
+				run(name).Phase = m[1]
+			}
+		}
+	}
+	// The run status on the Rollout is the newest word while a run is current.
+	for _, s := range []struct {
+		kind string
+		path []string
+	}{
+		{"Step", []string{"status", "canary", "currentStepAnalysisRunStatus"}},
+		{"Background", []string{"status", "canary", "currentBackgroundAnalysisRunStatus"}},
+		{"PrePromotion", []string{"status", "blueGreen", "prePromotionAnalysisRunStatus"}},
+		{"PostPromotion", []string{"status", "blueGreen", "postPromotionAnalysisRunStatus"}},
+	} {
+		m, _, _ := unstructured.NestedMap(u.Object, s.path...)
+		name := str(m, "name")
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		a := run(name)
+		a.Kind = s.kind
+		if p := str(m, "status"); p != "" {
+			a.Phase = p
+		}
+		if msg := str(m, "message"); msg != "" {
+			a.Message = msg
+		}
+	}
+	var out []model.Analysis
+	for i := len(order) - 1; i >= 0 && len(out) < maxAnalysisRuns; i-- {
+		out = append(out, *byName[order[i]])
+	}
+	return out
+}
+
+// runKind guesses what started a run from its name after <rollout>-<hash>-:
+// "4" is a background run, "4-2" a step run, "4-pre"/"4-post" blue-green ones.
+func runKind(suffix string) string {
+	_, rest, found := strings.Cut(suffix, "-")
+	switch {
+	case !found:
+		return "Background"
+	case rest == "pre":
+		return "PrePromotion"
+	case rest == "post":
+		return "PostPromotion"
+	}
+	return "Step"
+}
+
+func setMetricPhase(a *model.Analysis, name, phase string) {
+	for i := range a.Metrics {
+		if a.Metrics[i].Name == name {
+			a.Metrics[i].Phase = phase
+			return
+		}
+	}
+	a.Metrics = append(a.Metrics, model.AnalysisMetric{Name: name, Phase: phase})
+}
+
+// usesAnalysis reports whether the Rollout's strategy runs any AnalysisRun.
+func usesAnalysis(obj map[string]any) bool {
+	for _, path := range [][]string{
+		{"spec", "strategy", "canary", "analysis"},
+		{"spec", "strategy", "blueGreen", "prePromotionAnalysis"},
+		{"spec", "strategy", "blueGreen", "postPromotionAnalysis"},
+	} {
+		if _, ok, _ := unstructured.NestedFieldNoCopy(obj, path...); ok {
+			return true
+		}
+	}
+	steps, _, _ := unstructured.NestedSlice(obj, "spec", "strategy", "canary", "steps")
+	for _, s := range steps {
+		if m, ok := s.(map[string]any); ok && m["analysis"] != nil {
+			return true
+		}
+	}
+	return false
 }

@@ -380,6 +380,10 @@ func analysisText(a model.Analysis) string {
 	return s
 }
 
+// analysisLimitedText explains the missing metric values when AnalysisRuns
+// are not readable.
+const analysisLimitedText = "analysis from events: no permission to get/list/watch analysisruns.argoproj.io, so metric values are hidden"
+
 // analysisLabel names a run by what started it; a canary step is the usual case.
 func analysisLabel(kind string) string {
 	switch kind {
