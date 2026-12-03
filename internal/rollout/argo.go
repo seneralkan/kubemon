@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -274,8 +275,12 @@ func canaryStatus(obj map[string]any, st *model.RolloutStatus, aborted bool) {
 	if n, ok := intField(obj, "status", "currentStepIndex"); ok && int(n) < st.TotalSteps {
 		st.CurrentStep = int(n)
 	}
+	for _, s := range steps {
+		st.Steps = append(st.Steps, describeStep(s))
+	}
 	if st.CurrentStep < st.TotalSteps {
-		st.StepDesc = describeStep(steps[st.CurrentStep])
+		st.StepDesc = st.Steps[st.CurrentStep]
+		st.PauseUntil = pauseUntil(obj, steps[st.CurrentStep])
 	}
 
 	if w, ok := intField(obj, "status", "canary", "weights", "canary", "weight"); ok {
@@ -296,6 +301,39 @@ func canaryStatus(obj map[string]any, st *model.RolloutStatus, aborted bool) {
 			}
 		}
 	}
+}
+
+// pauseUntil is when the current pause step ends: the time Argo paused at
+// (status.pauseConditions, reason CanaryPauseStep) plus the step's duration.
+// Zero for any other step, or a pause that waits to be promoted.
+func pauseUntil(obj map[string]any, step any) time.Time {
+	m, _ := step.(map[string]any)
+	d, ok, _ := unstructured.NestedFieldNoCopy(m, "pause", "duration")
+	if !ok {
+		return time.Time{}
+	}
+	var dur time.Duration
+	switch v := d.(type) {
+	case string: // "30s", "5m", "1h", or seconds without a unit
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			dur = time.Duration(n) * time.Second
+		} else if dur, err = time.ParseDuration(v); err != nil {
+			return time.Time{}
+		}
+	default:
+		dur = time.Duration(num(m, "pause", "duration")) * time.Second
+	}
+	conds, _, _ := unstructured.NestedSlice(obj, "status", "pauseConditions")
+	for _, c := range conds {
+		cm, _ := c.(map[string]any)
+		if str(cm, "reason") != "CanaryPauseStep" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, str(cm, "startTime")); err == nil {
+			return t.Add(dur)
+		}
+	}
+	return time.Time{}
 }
 
 // describeStep renders one canary step, e.g. "setWeight: 20" or "pause: 5m".
@@ -465,6 +503,13 @@ func metric(name string, spec, res map[string]any) model.AnalysisMetric {
 	// The newest measurement may still be running without a value: show the
 	// latest one that has a value, and the newest error message.
 	ms, _, _ := unstructured.NestedSlice(res, "measurements")
+	for _, meas := range ms[max(len(ms)-model.MaxMetricValues, 0):] {
+		if mm, ok := meas.(map[string]any); ok {
+			if f, ok := model.MetricNumber(str(mm, "value")); ok {
+				m.Values = append(m.Values, f)
+			}
+		}
+	}
 	for i := len(ms) - 1; i >= 0; i-- {
 		meas, ok := ms[i].(map[string]any)
 		if !ok {

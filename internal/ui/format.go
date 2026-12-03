@@ -401,17 +401,20 @@ func analysisLabel(kind string) string {
 // measurements it needs, then what went wrong, e.g.
 // "✗ success-rate 0.912 3/5 (2 failed)" or "… error-rate 0.002 12/∞".
 func metricText(m model.AnalysisMetric) string {
-	t := metricIcon(m.Phase) + " " + sanitize(m.Name)
-	if v := metricValue(m.Value); v != "" {
-		t += " " + v
-	}
+	return strings.Join(nonEmpty(metricIcon(m.Phase)+" "+sanitize(m.Name), metricValue(m.Value), metricProgress(m)), " ")
+}
+
+// metricProgress is a metric's measurements toward the count it needs, then
+// what went wrong: "3/5 (2 failed)", "12/∞", "2 measured (1 error, timeout)".
+func metricProgress(m model.AnalysisMetric) string {
+	var t string
 	switch {
 	case m.Count > 0:
-		t += fmt.Sprintf(" %d/%d", m.Measured, m.Count)
+		t = fmt.Sprintf("%d/%d", m.Measured, m.Count)
 	case m.Unbounded:
-		t += fmt.Sprintf(" %d/∞", m.Measured)
+		t = fmt.Sprintf("%d/∞", m.Measured)
 	case m.Measured > 0:
-		t += fmt.Sprintf(" %d measured", m.Measured)
+		t = fmt.Sprintf("%d measured", m.Measured)
 	}
 	var notes []string
 	if m.Failed > 0 {
@@ -434,7 +437,7 @@ func metricText(m model.AnalysisMetric) string {
 		notes = append(notes, sanitize(m.Message))
 	}
 	if len(notes) > 0 {
-		t += " (" + strings.Join(notes, ", ") + ")"
+		t = strings.TrimSpace(t + " (" + strings.Join(notes, ", ") + ")")
 	}
 	return t
 }

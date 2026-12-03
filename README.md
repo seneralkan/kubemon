@@ -11,6 +11,8 @@ kubemon shows one release live, in a single view:
 - **Events of the target only**: probe failures, scheduling, back-off, image pulls.
 - **Logs of the new revision's pods**, followed as they start. A crashed container's previous logs are fetched automatically.
 
+In the TUI each part sits in its own framed panel, colored by the rollout's phase. A canary shows its steps as a timeline (`● 20% ─ ◉ ‖ 5m ─ ○ analysis ─ ○ 100%`), a countdown for a timed pause, and a bar of the canary's traffic share. Each AnalysisRun gets a card with a sparkline of every metric's measurements. Pods have a dot each (● ready, ◐ starting, ✗ broken, ○ terminating), events an icon for their kind, and log lines with an error or warning level are colored.
+
 It uses watches (informers), not polling, so changes show up as they happen.
 
 ## Install

@@ -2,7 +2,12 @@
 // No Kubernetes client code lives here: renderers and tests can build these by hand.
 package model
 
-import "time"
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Target is what is being watched.
 type Target struct {
@@ -109,6 +114,8 @@ type AnalysisMetric struct {
 	Name  string `json:"name,omitempty"`
 	Phase string `json:"phase"`           // Pending, Running, Successful, Failed, Error, Inconclusive
 	Value string `json:"value,omitempty"` // latest measured value, as the provider returned it (e.g. "[0.9941]")
+	// Values are the numeric measurements so far, oldest first, at most MaxMetricValues.
+	Values []float64 `json:"values,omitempty"`
 
 	// Measurements taken without an error, and how many the metric needs:
 	// Count 0 is unknown, or no limit when Unbounded (an interval without a count).
@@ -148,10 +155,13 @@ type RolloutStatus struct {
 	Available          int32 `json:"available"`
 
 	// Argo canary
-	CurrentStep int    `json:"currentStep,omitempty"` // 0-based index of the current step; == TotalSteps when all steps done
-	TotalSteps  int    `json:"totalSteps,omitempty"`
-	StepDesc    string `json:"stepDesc,omitempty"` // e.g. "setWeight: 20", "pause: 5m", "analysis"
-	Weight      int32  `json:"weight,omitempty"`   // current canary traffic weight
+	CurrentStep int      `json:"currentStep,omitempty"` // 0-based index of the current step; == TotalSteps when all steps done
+	TotalSteps  int      `json:"totalSteps,omitempty"`
+	StepDesc    string   `json:"stepDesc,omitempty"` // e.g. "setWeight: 20", "pause: 5m", "analysis"
+	Steps       []string `json:"steps,omitempty"`    // every canary step, described like StepDesc
+	Weight      int32    `json:"weight,omitempty"`   // current canary traffic weight
+	// PauseUntil is when the current timed pause step ends; zero otherwise.
+	PauseUntil time.Time `json:"pauseUntil,omitzero"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	StableHash  string `json:"stableHash,omitempty"`
@@ -183,4 +193,20 @@ type Snapshot struct {
 	Revisions []Revision     `json:"revisions,omitempty"` // newest first
 	Pods      []Pod          `json:"pods,omitempty"`      // newest first
 	Events    []Event        `json:"events,omitempty"`    // oldest first
+}
+
+// MaxMetricValues bounds AnalysisMetric.Values.
+const MaxMetricValues = 20
+
+// MetricNumber reads a measured value as a number: a bare number, or the
+// first element of a vector like Prometheus returns ("[0.9941,0.98]").
+func MetricNumber(v string) (float64, bool) {
+	v = strings.TrimSpace(v)
+	if inner, ok := strings.CutPrefix(v, "["); ok {
+		v, _ = strings.CutSuffix(inner, "]")
+		v, _, _ = strings.Cut(v, ",")
+		v = strings.TrimSpace(v)
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }

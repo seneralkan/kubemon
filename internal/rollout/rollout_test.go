@@ -581,8 +581,8 @@ func TestRolloutAnalysis(t *testing.T) {
 	if st.Analysis[1].Message != "metric failed" {
 		t.Errorf("message %q", st.Analysis[1].Message)
 	}
-	want := model.AnalysisMetric{Name: "success-rate", Phase: "Running", Value: "0.42", Measured: 3, Successful: 2, Failed: 1}
-	if len(st.Analysis[0].Metrics) != 1 || st.Analysis[0].Metrics[0] != want {
+	want := model.AnalysisMetric{Name: "success-rate", Phase: "Running", Value: "0.42", Values: []float64{0.99, 0.42}, Measured: 3, Successful: 2, Failed: 1}
+	if len(st.Analysis[0].Metrics) != 1 || !reflect.DeepEqual(st.Analysis[0].Metrics[0], want) {
 		t.Errorf("metrics %+v, want %+v", st.Analysis[0].Metrics, want)
 	}
 }
@@ -616,7 +616,7 @@ func TestAnalysisMetrics(t *testing.T) {
 	}
 	want := []model.AnalysisMetric{
 		{Name: "latency", Phase: "Successful", Measured: 3, Count: 3, Successful: 3, DryRun: true},
-		{Name: "error-rate", Phase: "Running", Value: "[0.001]", Measured: 4, Unbounded: true, Successful: 4, Error: 2, Message: "context deadline exceeded"},
+		{Name: "error-rate", Phase: "Running", Value: "[0.001]", Values: []float64{0.001}, Measured: 4, Unbounded: true, Successful: 4, Error: 2, Message: "context deadline exceeded"},
 		{Name: "smoke", Phase: "Pending", Count: 1},
 		{Name: "custom", Phase: "Pending"},
 		{Name: "gone", Phase: "Failed", Measured: 1, Failed: 1},
@@ -625,7 +625,7 @@ func TestAnalysisMetrics(t *testing.T) {
 		t.Fatalf("metrics %+v", a.Metrics)
 	}
 	for i := range want {
-		if a.Metrics[i] != want[i] {
+		if !reflect.DeepEqual(a.Metrics[i], want[i]) {
 			t.Errorf("metric %d = %+v\nwant %+v", i, a.Metrics[i], want[i])
 		}
 	}
@@ -702,6 +702,34 @@ func TestRolloutWorkloadRefSelector(t *testing.T) {
 			}
 			if got := src.Target().Selector; got != tt.want {
 				t.Errorf("selector %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCanarySteps(t *testing.T) {
+	paused := t0.Format(time.RFC3339)
+	for _, tt := range []struct {
+		name  string
+		pause any
+		cond  string
+		want  time.Time
+	}{
+		{name: "duration string", pause: map[string]any{"duration": "5m"}, cond: "CanaryPauseStep", want: t0.Add(5 * time.Minute)},
+		{name: "seconds as a number", pause: map[string]any{"duration": int64(30)}, cond: "CanaryPauseStep", want: t0.Add(30 * time.Second)},
+		{name: "seconds as a string", pause: map[string]any{"duration": "45"}, cond: "CanaryPauseStep", want: t0.Add(45 * time.Second)},
+		{name: "until promoted", pause: map[string]any{}, cond: "CanaryPauseStep"},
+		{name: "paused for another reason", pause: map[string]any{"duration": "5m"}, cond: "PausedByUser"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			u := rolloutObj("web", canarySpec(map[string]any{"setWeight": int64(20)}, map[string]any{"pause": tt.pause}),
+				map[string]any{"currentStepIndex": int64(1), "pauseConditions": []any{map[string]any{"reason": tt.cond, "startTime": paused}}})
+			st, _ := rolloutStatus(u, nil, nil, nil)
+			if !st.PauseUntil.Equal(tt.want) {
+				t.Errorf("PauseUntil = %v, want %v", st.PauseUntil, tt.want)
+			}
+			if len(st.Steps) != 2 || st.Steps[0] != "setWeight: 20" || st.Steps[1] != st.StepDesc {
+				t.Errorf("steps %q, current %q", st.Steps, st.StepDesc)
 			}
 		})
 	}
