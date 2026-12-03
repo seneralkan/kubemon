@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,6 +42,8 @@ const (
 
 	annDeploymentRevision = "deployment.kubernetes.io/revision"
 	annRolloutRevision    = "rollout.argoproj.io/revision"
+	// annScaleDownDeadline is when Argo scales a ReplicaSet down (RFC3339).
+	annScaleDownDeadline = "argo-rollouts.argoproj.io/scale-down-deadline"
 )
 
 // Resolve finds the target. ref is "deploy/NAME", "deployment/NAME",
@@ -171,6 +174,9 @@ func revisions(rs []*appsv1.ReplicaSet) []model.Revision {
 		}
 		if r.Spec.Replicas != nil {
 			rev.Desired = *r.Spec.Replicas
+		}
+		if t, err := time.Parse(time.RFC3339, r.Annotations[annScaleDownDeadline]); err == nil {
+			rev.ScaleDownAt = t.Local() // Argo writes UTC; renderers print local clock times
 		}
 		for _, c := range r.Spec.Template.Spec.Containers {
 			rev.Images = append(rev.Images, c.Image)

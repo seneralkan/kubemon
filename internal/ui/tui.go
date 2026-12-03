@@ -345,7 +345,7 @@ func (m *tuiModel) header() []string {
 		title += " " + styleDim.Render("·") + " " + r.Strategy
 		right = phaseBadge(r.Phase) + " " + right
 		accent = phaseColor(r.Phase)
-		lines = m.rolloutLines(r, inner)
+		lines = m.rolloutLines(s, inner)
 	} else {
 		ready, total := 0, 0
 		for _, p := range s.Pods {
@@ -361,7 +361,8 @@ func (m *tuiModel) header() []string {
 	return box(title, right, append(lines, revisionLines(s)...), inner, accent)
 }
 
-func (m *tuiModel) rolloutLines(r *model.RolloutStatus, width int) []string {
+func (m *tuiModel) rolloutLines(s *model.Snapshot, width int) []string {
+	r := s.Rollout
 	var lines []string
 	if tl := stepTimeline(r, width); tl != "" {
 		lines = append(lines, tl)
@@ -381,6 +382,11 @@ func (m *tuiModel) rolloutLines(r *model.RolloutStatus, width int) []string {
 	}
 	if b := trafficBar(r, width); b != "" {
 		lines = append(lines, b)
+	}
+	lines = append(lines, routeLines(s)...)
+	lines = append(lines, scaleDownLines(s.Revisions, m.now)...)
+	if h := promoteHint(s); h != "" {
+		lines = append(lines, styleDim.Render(h))
 	}
 	if r.Message != "" {
 		style := styleYellow

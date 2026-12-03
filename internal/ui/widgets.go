@@ -117,15 +117,124 @@ func stepTimeline(r *model.RolloutStatus, width int) string {
 	return ""
 }
 
-// pauseText counts down a timed pause: "resumes in 12s".
+// pauseText says what ends a pause: "waiting for promote", or a countdown,
+// "resumes in 12s" (a canary pause step) or "promotes in 12s" (blue-green).
 func pauseText(r *model.RolloutStatus, now time.Time) string {
-	if !r.Paused || r.PauseUntil.IsZero() {
+	switch {
+	case !r.Paused:
+		return ""
+	case r.AwaitingPromotion:
+		return "waiting for promote"
+	case r.PauseUntil.IsZero():
 		return ""
 	}
-	if left := r.PauseUntil.Sub(now); left > 0 {
-		return "resumes in " + left.Round(time.Second).String()
+	verb, ing := "resumes", "resuming"
+	if r.Strategy == "BlueGreen" {
+		verb, ing = "promotes", "promoting"
 	}
-	return "resuming"
+	if left := r.PauseUntil.Sub(now); left > 0 {
+		return verb + " in " + left.Round(time.Second).String()
+	}
+	return ing
+}
+
+// promoteHint is the command that ends a pause waiting for promote.
+func promoteHint(s *model.Snapshot) string {
+	if s.Rollout == nil || !s.Rollout.AwaitingPromotion || s.Target.Kind != "Rollout" {
+		return ""
+	}
+	return fmt.Sprintf("promote: kubectl argo rollouts promote %s -n %s", s.Target.Name, s.Target.Namespace)
+}
+
+// route is a blue-green service and the revision it sends traffic to.
+type route struct {
+	role, service, hash string
+	rev                 *model.Revision // nil when the ReplicaSet is not seen
+}
+
+// routes lists the active and preview services of a blue-green rollout.
+func routes(s *model.Snapshot) []route {
+	r := s.Rollout
+	if r == nil || r.Strategy != "BlueGreen" {
+		return nil
+	}
+	var out []route
+	for _, rt := range []route{
+		{role: model.RoleActive, service: r.ActiveService, hash: r.ActiveHash},
+		{role: model.RolePreview, service: r.PreviewService, hash: r.PreviewHash},
+	} {
+		if rt.service == "" && rt.hash == "" {
+			continue
+		}
+		for i := range s.Revisions {
+			if rt.hash != "" && s.Revisions[i].Hash == rt.hash {
+				rt.rev = &s.Revisions[i]
+			}
+		}
+		out = append(out, rt)
+	}
+	return out
+}
+
+func (rt route) serviceText() string {
+	if rt.service == "" {
+		return "no service"
+	}
+	return "svc/" + rt.service
+}
+
+// routesText is "active svc/web-active → 6d8f9c5 · preview svc/web-preview → 7b4c2e9".
+func routesText(s *model.Snapshot) string {
+	var parts []string
+	for _, rt := range routes(s) {
+		parts = append(parts, rt.role+" "+rt.serviceText()+" → "+shortHash(rt.hash))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// routeLines draw where a blue-green rollout sends traffic, one aligned row
+// per service: "active   svc/web-active   → 6d8f9c5  #7  4/4 ready".
+func routeLines(s *model.Snapshot) []string {
+	rts := routes(s)
+	rows := make([][]string, len(rts))
+	for i, rt := range rts {
+		num, ready := "", ""
+		if rt.rev != nil {
+			num = revNumber(*rt.rev)
+			st := styleYellow
+			if rt.rev.Ready == rt.rev.Desired {
+				st = styleGreen
+			}
+			ready = st.Render(fmt.Sprintf("%d/%d ready", rt.rev.Ready, rt.rev.Desired))
+		}
+		rows[i] = []string{styleBold.Render(rt.role), rt.serviceText(), "→ " + shortHash(rt.hash), num, ready}
+	}
+	align(rows)
+	lines := make([]string, len(rows))
+	for i, r := range rows {
+		lines[i] = strings.TrimRight(strings.Join(r, "  "), " ")
+	}
+	return lines
+}
+
+// scaleDownLines count down ReplicaSets Argo is about to scale down: the
+// previous active revision after a promotion can still take traffic back.
+func scaleDownLines(revs []model.Revision, now time.Time) []string {
+	var lines []string
+	for _, r := range revs {
+		if r.ScaleDownAt.IsZero() || r.Desired == 0 {
+			continue
+		}
+		text := "scaling down"
+		if left := r.ScaleDownAt.Sub(now); left > 0 {
+			text = "scales down in " + left.Round(time.Second).String()
+			if r.Role == model.RoleOld {
+				text += " · rollback is instant until then"
+			}
+		}
+		lines = append(lines, styleYellow.Render(strings.Join(nonEmpty(r.Role, shortHash(r.Hash), revNumber(r), text), " ")))
+	}
+	return lines
 }
 
 // trafficBar shows where traffic goes: the canary weight against stable, or

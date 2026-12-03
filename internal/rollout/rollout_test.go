@@ -542,10 +542,58 @@ func TestRolloutRoles(t *testing.T) {
 			t.Errorf("revisions %s, want %s", got, want)
 		}
 		if st.Strategy != "BlueGreen" || st.ActiveService != "web-active" || st.PreviewService != "web-preview" ||
-			st.Phase != model.PhasePaused || st.TotalSteps != 0 {
+			st.ActiveHash != "h3" || st.PreviewHash != "h4" || st.Phase != model.PhasePaused || st.TotalSteps != 0 ||
+			!st.AwaitingPromotion {
 			t.Errorf("status %+v", st)
 		}
 	})
+
+	t.Run("scale-down deadline", func(t *testing.T) {
+		old := rolloutRS("web-h3", "h3", 3, 4, t0)
+		old.Annotations[annScaleDownDeadline] = t0.Add(30 * time.Second).Format(time.RFC3339)
+		spec := map[string]any{"replicas": int64(4), "strategy": map[string]any{"blueGreen": map[string]any{"activeService": "web-active"}}}
+		u := rolloutObj("web", spec, map[string]any{"phase": "Healthy", "observedGeneration": "4", "stableRS": "h4",
+			"blueGreen": map[string]any{"activeSelector": "h4", "previewSelector": "h4"}})
+		_, revs := rolloutStatus(u, nil, []*appsv1.ReplicaSet{old, rolloutRS("web-h4", "h4", 4, 4, t0)}, nil)
+		if got, want := names(revs), "web-h4=active,web-h3=old"; got != want {
+			t.Errorf("revisions %s, want %s", got, want)
+		}
+		if !revs[1].ScaleDownAt.Equal(t0.Add(30*time.Second)) || !revs[0].ScaleDownAt.IsZero() {
+			t.Errorf("ScaleDownAt %v, %v", revs[0].ScaleDownAt, revs[1].ScaleDownAt)
+		}
+	})
+}
+
+func TestBlueGreenPause(t *testing.T) {
+	start := t0.Format(time.RFC3339)
+	for _, tt := range []struct {
+		name     string
+		bg       map[string]any
+		status   map[string]any
+		want     time.Time
+		awaiting bool
+	}{
+		{name: "manual promote", bg: map[string]any{"autoPromotionEnabled": false},
+			status: map[string]any{"pauseConditions": []any{map[string]any{"reason": "BlueGreenPause", "startTime": start}}}, awaiting: true},
+		{name: "auto-promotes after a delay", bg: map[string]any{"autoPromotionSeconds": int64(30)},
+			status: map[string]any{"pauseConditions": []any{map[string]any{"reason": "BlueGreenPause", "startTime": start}}}, want: t0.Add(30 * time.Second)},
+		{name: "auto-promotion disabled wins over the delay", bg: map[string]any{"autoPromotionEnabled": false, "autoPromotionSeconds": int64(30)},
+			status: map[string]any{"pauseConditions": []any{map[string]any{"reason": "BlueGreenPause", "startTime": start}}}, awaiting: true},
+		{name: "not paused", bg: map[string]any{"autoPromotionEnabled": false}, status: map[string]any{}},
+		{name: "paused by the user", bg: map[string]any{"autoPromotionEnabled": false},
+			status: map[string]any{"pauseConditions": []any{map[string]any{"reason": "PausedByUser", "startTime": start}}}},
+		{name: "aborted", bg: map[string]any{"autoPromotionEnabled": false},
+			status: map[string]any{"abort": true, "pauseConditions": []any{map[string]any{"reason": "BlueGreenPause", "startTime": start}}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.bg["activeService"] = "web-active"
+			u := rolloutObj("web", map[string]any{"strategy": map[string]any{"blueGreen": tt.bg}}, tt.status)
+			st, _ := rolloutStatus(u, nil, nil, nil)
+			if !st.PauseUntil.Equal(tt.want) || st.AwaitingPromotion != tt.awaiting {
+				t.Errorf("PauseUntil = %v, AwaitingPromotion = %v; want %v, %v", st.PauseUntil, st.AwaitingPromotion, tt.want, tt.awaiting)
+			}
+		})
+	}
 }
 
 func TestRolloutAnalysis(t *testing.T) {
@@ -710,16 +758,18 @@ func TestRolloutWorkloadRefSelector(t *testing.T) {
 func TestCanarySteps(t *testing.T) {
 	paused := t0.Format(time.RFC3339)
 	for _, tt := range []struct {
-		name  string
-		pause any
-		cond  string
-		want  time.Time
+		name     string
+		pause    any
+		cond     string
+		want     time.Time
+		awaiting bool
 	}{
 		{name: "duration string", pause: map[string]any{"duration": "5m"}, cond: "CanaryPauseStep", want: t0.Add(5 * time.Minute)},
 		{name: "seconds as a number", pause: map[string]any{"duration": int64(30)}, cond: "CanaryPauseStep", want: t0.Add(30 * time.Second)},
 		{name: "seconds as a string", pause: map[string]any{"duration": "45"}, cond: "CanaryPauseStep", want: t0.Add(45 * time.Second)},
-		{name: "until promoted", pause: map[string]any{}, cond: "CanaryPauseStep"},
+		{name: "until promoted", pause: map[string]any{}, cond: "CanaryPauseStep", awaiting: true},
 		{name: "paused for another reason", pause: map[string]any{"duration": "5m"}, cond: "PausedByUser"},
+		{name: "indefinite step paused for another reason", pause: map[string]any{}, cond: "PausedByUser"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			u := rolloutObj("web", canarySpec(map[string]any{"setWeight": int64(20)}, map[string]any{"pause": tt.pause}),
@@ -727,6 +777,9 @@ func TestCanarySteps(t *testing.T) {
 			st, _ := rolloutStatus(u, nil, nil, nil)
 			if !st.PauseUntil.Equal(tt.want) {
 				t.Errorf("PauseUntil = %v, want %v", st.PauseUntil, tt.want)
+			}
+			if st.AwaitingPromotion != tt.awaiting {
+				t.Errorf("AwaitingPromotion = %v, want %v", st.AwaitingPromotion, tt.awaiting)
 			}
 			if len(st.Steps) != 2 || st.Steps[0] != "setWeight: 20" || st.Steps[1] != st.StepDesc {
 				t.Errorf("steps %q, current %q", st.Steps, st.StepDesc)

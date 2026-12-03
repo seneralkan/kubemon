@@ -66,6 +66,7 @@ internal/app         command flow: combines resolve, watch, logs, ui
 - `kubemon rollout <deploy|rollout>`: pods are grouped by old and new ReplicaSet, progress status is shown.
 - Target-related events stream live (`FailedScheduling`, `Unhealthy`, `BackOff`, `FailedMount`...).
 - For Argo Rollouts canary: step, setWeight, pause, AnalysisRun. For blue-green: active and preview service, waiting for promote.
+- The blue-green part is only partly visible today; the follow-up is in [04-blue-green.md](04-blue-green.md).
 
 ### Phase 3: Logs — done (awaiting commit)
 - Automatically tail logs of new revision pods as they come up: `--logs`, `--container`, colored prefix.

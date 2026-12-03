@@ -205,6 +205,15 @@ func (e *env) createRollout(image string, steps ...string) {
 	e.waitRolloutPhase("Healthy", 3*time.Minute)
 }
 
+// createBlueGreen creates Services web-active and web-preview and a
+// blue-green Rollout web that waits for a manual promote, and waits until it
+// is Healthy.
+func (e *env) createBlueGreen(image string) {
+	e.t.Helper()
+	e.apply("rollout-bluegreen.yaml", struct{ Image string }{image})
+	e.waitRolloutPhase("Healthy", 3*time.Minute)
+}
+
 func (e *env) waitRolloutPhase(phase string, timeout time.Duration) {
 	e.t.Helper()
 	e.kubectl("wait", "rollouts.argoproj.io/web", "--for=jsonpath={.status.phase}="+phase,

@@ -283,3 +283,21 @@ func TestTUIWrapShowsWholeLine(t *testing.T) {
 		t.Errorf("unwrapped, the line should be cut again:\n%s", m.View())
 	}
 }
+
+func TestTUIRendersBlueGreen(t *testing.T) {
+	m := newTestTUI(160, 60)
+	m.Update(snapMsg(blueGreenSnapshot(0)))
+	assertContains(t, m.View(),
+		"BlueGreen", "Paused", "paused, waiting for promote",
+		"active   svc/checkout-active   → def34  #11  2/2 ready",
+		"preview  svc/checkout-preview  → abc12  #12  2/2 ready",
+		"promote: kubectl argo rollouts promote checkout -n shop",
+	)
+
+	m.Update(snapMsg(promoted(blueGreenSnapshot(2 * 60))))
+	v := m.View()
+	assertContains(t, v, "Healthy", "→ abc12", "old def34 #11 scales down in 17s · rollback is instant until then")
+	if strings.Contains(v, "promote:") || strings.Contains(v, "→ def34") {
+		t.Errorf("promoted: no promote hint, no service on def34:\n%s", v)
+	}
+}

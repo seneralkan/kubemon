@@ -6,7 +6,7 @@ A command line tool for monitoring kubernetes resources while deploying releases
 
 kubemon shows one release live, in a single view:
 
-- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows the active and preview revisions. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message. Without RBAC to read `analysisruns.argoproj.io`, kubemon rebuilds each run's phase and its completed metrics from the Rollout's status and Argo's events, and says that metric values are hidden.
+- **Rollout progress.** Works for Deployments and Argo Rollouts. Canary shows the current step, its weight and pause state. Blue-green shows which revision the active and preview services route to and how ready each is, says when the rollout waits for promote (with the `kubectl argo rollouts promote` command) or counts down to auto-promotion, and after promotion counts down the scale-down delay of the old revision, while rolling back is still instant. A canary paused indefinitely also says it waits for promote. AnalysisRuns (step, background, pre/post-promotion) appear alongside, one line per run: each metric's state (✓ ✗ ? …), latest value, measurements taken out of the planned count (`2/3`, `5/∞`), and any failed, inconclusive or errored measurements with the provider's message. Without RBAC to read `analysisruns.argoproj.io`, kubemon rebuilds each run's phase and its completed metrics from the Rollout's status and Argo's events, and says that metric values are hidden.
 - **Pods grouped by revision**, so you can see which pods are new and which are old. Each pod shows a kubectl-accurate status such as `CrashLoopBackOff` or `Init:0/1`, its ready count, restarts with the last termination reason (`OOMKilled, exit 137`), and why it is not ready.
 - **Events of the target only**: probe failures, scheduling, back-off, image pulls.
 - **Logs of the new revision's pods**, followed as they start. A crashed container's previous logs are fetched automatically.
@@ -51,6 +51,8 @@ Run `make release-snapshot` for a local dry run.
 ```sh
 kubemon demo          # a simulated Argo canary release, rendered by the real TUI
 kubemon demo --fail   # the analysis fails and the rollout is aborted
+kubemon demo --blue-green          # a blue-green release instead
+kubemon demo --blue-green --fail   # the pre-promotion analysis fails
 kubemon demo -o plain --step 300ms
 ```
 
@@ -61,6 +63,8 @@ The demo walks a `checkout` Rollout from 1.41.0 to 1.42.0:
 - at 50% a second pod is OOMKilled and goes into CrashLoopBackOff; its previous logs show the crash
 - the step AnalysisRun measures success-rate and latency-p99 three times each (`--fail`: success-rate fails, the Prometheus query of the background run times out)
 - the canary is promoted to 100% and the old pods terminate
+
+With `--blue-green` the preview revision comes up next to the active one (one pod is slow to pass its readiness probe), a pre-promotion analysis checks it, the rollout waits for promote, the active service switches to the new revision and the old one is scaled down after the delay. With `--fail` the pre-promotion analysis fails, the rollout aborts and the preview is scaled down.
 
 ## Usage
 

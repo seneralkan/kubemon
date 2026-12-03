@@ -237,10 +237,13 @@ func rolloutStatus(u *unstructured.Unstructured, runs []*unstructured.Unstructur
 		st.Strategy = "BlueGreen"
 		st.ActiveService = str(obj, "spec", "strategy", "blueGreen", "activeService")
 		st.PreviewService = str(obj, "spec", "strategy", "blueGreen", "previewService")
-		active := str(obj, "status", "blueGreen", "activeSelector")
-		preview := str(obj, "status", "blueGreen", "previewSelector")
+		st.ActiveHash = str(obj, "status", "blueGreen", "activeSelector")
+		st.PreviewHash = str(obj, "status", "blueGreen", "previewSelector")
+		if !aborted {
+			st.PauseUntil, st.AwaitingPromotion = blueGreenPause(obj)
+		}
 		for i := range revs {
-			revs[i].Role = role(revs[i].Hash, active, model.RoleActive, preview, model.RolePreview)
+			revs[i].Role = role(revs[i].Hash, st.ActiveHash, model.RoleActive, st.PreviewHash, model.RolePreview)
 		}
 	} else {
 		st.Strategy = "Canary"
@@ -281,6 +284,10 @@ func canaryStatus(obj map[string]any, st *model.RolloutStatus, aborted bool) {
 	if st.CurrentStep < st.TotalSteps {
 		st.StepDesc = st.Steps[st.CurrentStep]
 		st.PauseUntil = pauseUntil(obj, steps[st.CurrentStep])
+		step, _ := steps[st.CurrentStep].(map[string]any)
+		_, timed, _ := unstructured.NestedFieldNoCopy(step, "pause", "duration")
+		_, paused := pauseStart(obj, "CanaryPauseStep")
+		st.AwaitingPromotion = paused && !aborted && step["pause"] != nil && !timed
 	}
 
 	if w, ok := intField(obj, "status", "canary", "weights", "canary", "weight"); ok {
@@ -323,17 +330,42 @@ func pauseUntil(obj map[string]any, step any) time.Time {
 	default:
 		dur = time.Duration(num(m, "pause", "duration")) * time.Second
 	}
+	if t, _ := pauseStart(obj, "CanaryPauseStep"); !t.IsZero() {
+		return t.Add(dur)
+	}
+	return time.Time{}
+}
+
+// blueGreenPause reads a BlueGreenPause: the time it auto-promotes
+// (startTime + autoPromotionSeconds), or that it waits for a manual promote.
+func blueGreenPause(obj map[string]any) (until time.Time, manual bool) {
+	start, ok := pauseStart(obj, "BlueGreenPause")
+	if !ok {
+		return time.Time{}, false
+	}
+	auto, set, _ := unstructured.NestedBool(obj, "spec", "strategy", "blueGreen", "autoPromotionEnabled")
+	secs, _ := intField(obj, "spec", "strategy", "blueGreen", "autoPromotionSeconds")
+	if (auto || !set) && secs > 0 {
+		if start.IsZero() {
+			return time.Time{}, false
+		}
+		return start.Add(time.Duration(secs) * time.Second), false
+	}
+	return time.Time{}, true
+}
+
+// pauseStart finds the pause condition with reason in status.pauseConditions
+// and returns its startTime, zero when it has none.
+func pauseStart(obj map[string]any, reason string) (time.Time, bool) {
 	conds, _, _ := unstructured.NestedSlice(obj, "status", "pauseConditions")
 	for _, c := range conds {
 		cm, _ := c.(map[string]any)
-		if str(cm, "reason") != "CanaryPauseStep" {
-			continue
-		}
-		if t, err := time.Parse(time.RFC3339, str(cm, "startTime")); err == nil {
-			return t.Add(dur)
+		if str(cm, "reason") == reason {
+			t, _ := time.Parse(time.RFC3339, str(cm, "startTime"))
+			return t, true
 		}
 	}
-	return time.Time{}
+	return time.Time{}, false
 }
 
 // describeStep renders one canary step, e.g. "setWeight: 20" or "pause: 5m".

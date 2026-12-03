@@ -110,3 +110,28 @@ func TestPlainSanitizesLogText(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestPlainBlueGreen(t *testing.T) {
+	var buf bytes.Buffer
+	p := newPlain(&buf, func() time.Time { return at(40) })
+	p.snapshot(blueGreenSnapshot(0))
+	p.snapshot(promoted(blueGreenSnapshot(10)))
+
+	want := `10:00:00 Rollout shop/checkout · BlueGreen · Paused · paused, waiting for promote
+10:00:00 services active svc/checkout-active → def34 · preview svc/checkout-preview → abc12
+10:00:00 message: BlueGreenPause
+10:00:00 revision preview abc12 #12 checkout:v2 ready 2/2
+10:00:00 revision active def34 #11 checkout:v1 ready 2/2
+10:00:00 pod checkout-abc12-a [abc12] Running 1/1 ready, 0 restarts, node-1
+10:00:00 pod checkout-abc12-b [abc12] Running 1/1 ready, 0 restarts, node-1
+10:00:00 pod checkout-def34-a [def34] Running 1/1 ready, 0 restarts, node-1
+10:00:00 pod checkout-def34-b [def34] Running 1/1 ready, 0 restarts, node-1
+10:00:10 rollout phase Paused → Healthy · promoted
+10:00:10 services active svc/checkout-active → abc12 · preview svc/checkout-preview → abc12
+10:00:10 revision abc12 role preview → active
+10:00:10 revision def34 role active → old · scales down at 10:00:40
+`
+	if got := buf.String(); got != want {
+		t.Errorf("output mismatch\n--- got\n%s--- want\n%s", got, want)
+	}
+}
