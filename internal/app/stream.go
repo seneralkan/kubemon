@@ -65,47 +65,54 @@ func Stream(ctx context.Context, cfg Config) (<-chan model.Snapshot, error) {
 		}
 	}
 
-	out := make(chan model.Snapshot, 1)
-	go func() {
-		defer close(out)
-		seen := map[string]bool{} // object names ever owned by the target, so events of deleted pods stay visible
-		related := func(kind, name string) bool { return seen[name] || targetRelated(kind, name) }
-		notify() // initial snapshot
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-changed:
-			}
-			select { // let a burst settle
-			case <-ctx.Done():
-				return
-			case <-time.After(cfg.Debounce):
-			}
-
-			snap := model.Snapshot{Time: time.Now(), Target: target, Pods: w.Pods()}
-			rs := w.ReplicaSets()
-			for _, p := range snap.Pods {
-				seen[p.Name] = true
-			}
-			for _, r := range rs {
-				seen[r.Name] = true
-			}
-			if cfg.Source != nil {
-				// All events, not only recent ones: an AnalysisRun may have started before kubemon.
-				snap.Rollout, snap.Revisions = cfg.Source.Status(rs, snap.Pods, w.Events(time.Time{}, related, 0))
-			} else {
-				snap.Revisions = rollout.GroupRevisions(rs, snap.Pods)
-			}
-			snap.Events = w.Events(cfg.EventsSince, related, cfg.EventLimit)
-			Send(out, snap)
+	seen := map[string]bool{} // object names ever owned by the target, so events of deleted pods stay visible
+	related := func(kind, name string) bool { return seen[name] || targetRelated(kind, name) }
+	build := func() model.Snapshot {
+		snap := model.Snapshot{Time: time.Now(), Target: target, Pods: w.Pods()}
+		rs := w.ReplicaSets()
+		for _, p := range snap.Pods {
+			seen[p.Name] = true
 		}
-	}()
+		for _, r := range rs {
+			seen[r.Name] = true
+		}
+		if cfg.Source != nil {
+			// All events, not only recent ones: an AnalysisRun may have started before kubemon.
+			snap.Rollout, snap.Revisions = cfg.Source.Status(rs, snap.Pods, w.Events(time.Time{}, related, 0))
+		} else {
+			snap.Revisions = rollout.GroupRevisions(rs, snap.Pods)
+		}
+		snap.Events = w.Events(cfg.EventsSince, related, cfg.EventLimit)
+		return snap
+	}
+
+	out := make(chan model.Snapshot, 1)
+	go loop(ctx, changed, cfg.Debounce, build, out)
+	notify() // initial snapshot
 	return out, nil
 }
 
-// Send delivers snap, replacing an unread older snapshot. Single producer only.
-func Send(out chan model.Snapshot, snap model.Snapshot) {
+// loop builds and sends a value after every burst of changes, until ctx is
+// done; then it closes out. build runs on this goroutine only.
+func loop[T any](ctx context.Context, changed <-chan struct{}, debounce time.Duration, build func() T, out chan T) {
+	defer close(out)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+		select { // let a burst settle
+		case <-ctx.Done():
+			return
+		case <-time.After(debounce):
+		}
+		Send(out, build())
+	}
+}
+
+// Send delivers snap, replacing an unread older one. Single producer only.
+func Send[T any](out chan T, snap T) {
 	select {
 	case out <- snap:
 		return

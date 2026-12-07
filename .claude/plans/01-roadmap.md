@@ -97,7 +97,7 @@ internal/app         command flow: combines resolve, watch, logs, ui
 No smoke test on a real cluster yet. Remaining gaps: [03-open-items.md](03-open-items.md).
 
 ### Phase 5: ArgoCD integration — todo
-- `kubemon app <argocd-app>`: find the workloads via `Application.status.resources` and watch them all together.
+- ~~`kubemon app <argocd-app>`: find the workloads via `Application.status.resources` and watch them all together.~~ Done in [05-app-multi-workload.md](05-app-multi-workload.md) (tracking label/annotation first, Application object when readable).
 - Sync and health status, phase and messages of the sync operation.
 
 ### Phase 6: Distribution — todo

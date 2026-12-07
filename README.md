@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>Watch one Kubernetes release, not the whole cluster.</strong><br>
-  Rollout progress, pods by revision, events, logs and analysis for one Deployment or Argo Rollout, live in your terminal.
+  Rollout progress, pods by revision, events, logs and analysis for a Deployment, an Argo Rollout or every workload of an ArgoCD app, live in your terminal.
 </p>
 
 <p align="center">
@@ -21,17 +21,19 @@
 
 ![kubemon demo: an Argo canary release with a failing readiness probe, an OOMKilled pod and a passing analysis](docs/demo.gif)
 
-During a deploy you want to know whether your change works. Is the new pod ready, and if not, why not? Why did it crash? Is the analysis passing? Is the rollout waiting for you to promote it? The answers are spread across `kubectl get`, `kubectl describe`, `kubectl logs --previous`, `kubectl get events` and the Argo Rollouts plugin. kubemon follows a single release from its first new pod to its last old one and shows all of it in one view. It uses watches (informers), not polling, so changes show up as they happen.
+During a deploy you want to know whether your change works. Is the new pod ready, and if not, why not? Why did it crash? Is the analysis passing? Is the rollout waiting for you to promote it? The answers are spread across `kubectl get`, `kubectl describe`, `kubectl logs --previous`, `kubectl get events` and the Argo Rollouts plugin. kubemon follows a single release from its first new pod to its last old one and shows all of it in one view. When an app ships several workloads, `kubemon app` watches all of them together. It uses watches (informers), not polling, so changes show up as they happen.
 
 ```sh
 brew install --cask seneralkan/tap/kubemon
 kubemon demo                  # see it work, no cluster needed
 kubemon rollout checkout      # watch a real release
+kubemon app checkout          # or every workload of an ArgoCD app at once
 ```
 
 ## Contents
 
 - [What it shows](#what-it-shows)
+  - [A whole ArgoCD app](#a-whole-argocd-app)
 - [Install](#install)
 - [Try it without a cluster](#try-it-without-a-cluster)
 - [Usage](#usage)
@@ -59,6 +61,15 @@ kubemon rollout checkout      # watch a real release
 - In the TUI each run gets a card with a sparkline of every metric's measurements.
 - Without RBAC to read `analysisruns.argoproj.io`, kubemon rebuilds each run's phase and completed metrics from the Rollout's status and Argo's events, and says that metric values are hidden.
 
+### A whole ArgoCD app
+
+An app often ships more than one workload: a Rollout for the API and Deployments for workers, consumers and crons. `kubemon app NAME` watches all of them in one view:
+
+- One line per workload on top: phase, canary step and weight or blue-green preview state, ready count, restarts and the worst problem (`CrashLoopBackOff (1 pod)`, `waiting for promote`, a failed analysis).
+- The workloads being released, or not healthy, come first, the most recent change on top. A Deployment that is not part of the release but starts crash-looping during it comes forward too. The quiet rest stays below, dimmed.
+- Below, the full release view of the selected workload. It follows the top row until you pick one.
+- Workloads are found from what ArgoCD writes on them, the `app.kubernetes.io/instance` label or the `argocd.argoproj.io/tracking-id` annotation, so no access to ArgoCD is needed. When the Application object can be read, its resource list is used. A Deployment that a Rollout takes over through `spec.workloadRef` is shown as part of that Rollout.
+
 ### Pods, events and logs
 
 - **Pods grouped by revision**, so you can see which pods are new and which are old. Each pod shows a kubectl-accurate status such as `CrashLoopBackOff` or `Init:0/1`, its ready count, restarts with the last termination reason (`OOMKilled, exit 137`), and why it is not ready.
@@ -72,6 +83,7 @@ In the TUI each part sits in its own framed panel, colored by the rollout's phas
 - Deployments (`RollingUpdate`, `Recreate`)
 - Argo Rollouts, canary and blue-green, including Rollouts that reference a Deployment through `spec.workloadRef`
 - Any set of pods by label selector (`kubemon pods -l ...`)
+- Every Deployment and Rollout of an ArgoCD app (`kubemon app NAME`)
 
 ## Install
 
@@ -96,6 +108,7 @@ kubemon demo                       # canary release in the TUI
 kubemon demo --fail                # the analysis fails and the rollout is aborted
 kubemon demo --blue-green          # blue-green release
 kubemon demo --blue-green --fail   # the pre-promotion analysis fails
+kubemon demo --app                 # the canary as one workload of an ArgoCD app, next to three Deployments
 kubemon demo -o plain --step 300ms # plain text, faster
 ```
 
@@ -124,8 +137,14 @@ kubemon rollout rollout/checkout --context prod-eu --logs -c app
 # any label selector
 kubemon pods -l app=checkout
 
+# every Deployment and Rollout of ArgoCD app checkout
+kubemon app checkout -n payments --logs
+kubemon app checkout --label-key argocd.argoproj.io/instance   # custom instance label
+kubemon app checkout -l team=payments                         # or any label selector
+
 # CI: plain output, block until the release is done
 kubemon rollout rollout/checkout -o plain --wait --timeout 20m
+kubemon app checkout -o plain --wait --timeout 20m   # all workloads Healthy, or the first one failing
 
 # machine-readable NDJSON stream
 kubemon rollout checkout -o json
@@ -143,12 +162,24 @@ kubemon rollout checkout -o json
 | `--timeout` | give up waiting after this long (15m, with `--wait`) |
 | `--events-since` | also show events from up to this long before start (10m) |
 
+`kubemon app` takes the same flags, plus:
+
+| Flag | Meaning |
+|---|---|
+| `-l, --selector` | pick workloads by this label selector instead of ArgoCD tracking |
+| `--label-key` | ArgoCD's instance label key (`app.kubernetes.io/instance`) |
+| `--argocd-namespace` | where to read the Application object when allowed (`argocd`; `""` to skip) |
+
+In plain output every line starts with its workload, `[ro/checkout]` or `[deploy/checkout-worker]`, and the run ends with a `final app` line. JSON has one `app` record per change, and log records carry their `workload`.
+
 ### TUI keys
 
 | Key | Action |
 |---|---|
 | `tab` | switch panel |
-| `↑` `↓`, `pgup` `pgdn` | scroll |
+| `↑` `↓`, `pgup` `pgdn` | scroll; in the app overview, select a workload |
+| `[` `]` | previous or next workload of an app, from any panel |
+| `f` | app: follow the workload that changed last, or keep the one you picked |
 | `←` `→` | pan the panel sideways to read long lines, such as JSON logs |
 | `w` | wrap long event and log lines instead |
 | `e` | warnings-only events |
@@ -158,10 +189,10 @@ kubemon rollout checkout -o json
 
 | Code | Meaning |
 |---|---|
-| 0 | healthy, or not waiting |
-| 1 | release degraded, aborted, or target deleted (with `--wait`) |
+| 0 | healthy (every workload, for `app`), or not waiting |
+| 1 | release degraded, aborted, or target deleted (with `--wait`); for `app`, as soon as any workload is |
 | 2 | timed out or stopped before the release finished (with `--wait`) |
-| 3 | error, e.g. kubeconfig or target not found |
+| 3 | error, e.g. kubeconfig or target not found, or no workload of the app |
 
 ## Permissions
 
@@ -174,6 +205,8 @@ kubemon only reads. In the target's namespace it needs `get`, `list` and `watch`
 | `rollouts.argoproj.io` | an Argo Rollout target |
 | `analysisruns.argoproj.io` | metric values; without it, analysis is rebuilt from events |
 | `pods/log` (`get`) | `--logs` |
+
+`kubemon app` needs the same, for the whole namespace rather than one target: listing `deployments` to find the app's workloads, and `rollouts.argoproj.io` to include its Rollouts (without it, Deployments only, with a note). Reading the Application object, `get` on `applications.argoproj.io` in the ArgoCD namespace, is optional.
 
 When a required list is forbidden, kubemon stops with a message that names the missing resource. It doesn't retry the list forever.
 
@@ -220,7 +253,8 @@ CI (`.github/workflows/ci.yml`) runs on every push to `main` and on every pull r
 - `logs`: log follower
 - `ui`: tui, plain and json output
 - `demo`: the scripted releases behind `kubemon demo`
-- `app`: snapshot stream
+- `app`: snapshot stream, for one target or every workload of an app
+- `argocd`: recognizes an app's workloads from ArgoCD's tracking label and annotation
 
 The website is the static page in `docs/`, served by GitHub Pages from `main`. `docs/demo.gif` is recorded with [VHS](https://github.com/charmbracelet/vhs): `make build && vhs docs/demo.tape`.
 

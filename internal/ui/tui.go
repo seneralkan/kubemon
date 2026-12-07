@@ -33,6 +33,7 @@ const (
 // Messages fed into the TUI.
 type (
 	snapMsg     model.Snapshot
+	appMsg      model.AppSnapshot
 	logMsg      logs.Line
 	logBatchMsg []logs.Line
 	tickMsg     time.Time
@@ -60,7 +61,9 @@ func sevStyle(s severity) lipgloss.Style {
 }
 
 func runTUI(ctx context.Context, o Options, in Input) error {
-	p := tea.NewProgram(newTUI(o.ShowLogs, time.Now()), tea.WithAltScreen(), tea.WithOutput(o.Out))
+	m := newTUI(o.ShowLogs, time.Now())
+	m.onSelect = o.OnSelect
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(o.Out))
 
 	// The feeder stops when ctx ends (after flushing the pending snapshot) or
 	// when the program exits; p.Send is a no-op once the program is gone.
@@ -68,9 +71,12 @@ func runTUI(ctx context.Context, o Options, in Input) error {
 	fed := make(chan struct{})
 	go func() {
 		defer close(fed)
-		pump(feedCtx, in,
-			func(s model.Snapshot) { p.Send(snapMsg(s)) },
-			func(b []logs.Line) { p.Send(logBatchMsg(b)) }, logLinger)
+		batch := func(b []logs.Line) { p.Send(logBatchMsg(b)) }
+		if in.Apps != nil {
+			pump(feedCtx, in.Apps, in.Logs, func(a model.AppSnapshot) { p.Send(appMsg(a)) }, batch, logLinger)
+		} else {
+			pump(feedCtx, in.Snapshots, in.Logs, func(s model.Snapshot) { p.Send(snapMsg(s)) }, batch, logLinger)
+		}
 		p.Send(doneMsg{})
 	}()
 	final, err := p.Run()
@@ -78,7 +84,9 @@ func runTUI(ctx context.Context, o Options, in Input) error {
 	<-fed
 
 	if m, ok := final.(*tuiModel); ok {
-		fmt.Fprintln(o.Out, summary(m.snap, m.events.warnings))
+		for _, line := range m.summary() {
+			fmt.Fprintln(o.Out, line)
+		}
 	}
 	if errors.Is(err, tea.ErrInterrupted) {
 		return nil
@@ -100,15 +108,25 @@ type tuiModel struct {
 	hscroll  [3]int // columns the panel is shifted left
 	warnOnly bool
 	wrap     bool // wrap long event and log lines instead of cutting them at the edge
+
+	// Watching an app: snap is the selected workload's snapshot.
+	app      *model.AppSnapshot
+	selected string                   // workload key
+	pinned   bool                     // the user picked it; else follow the top row
+	overview bool                     // the overview has focus: ↑/↓ select
+	trackers map[string]*eventTracker // per workload, for warning counts
+	owner    map[string]string        // pod name → workload key
+	onSelect func(key string)
 }
 
 // logEntry is a log line with its rendering, styled once on arrival, and its
 // rows when wrapped to wrapW columns, cached until the width changes.
 type logEntry struct {
 	logs.Line
-	view    string
-	wrapped []string
-	wrapW   int
+	workload string // key of the pod's workload when watching an app
+	view     string
+	wrapped  []string
+	wrapW    int
 }
 
 func newTUI(showLogs bool, start time.Time) *tuiModel {
@@ -127,6 +145,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s := model.Snapshot(msg)
 		m.snap = &s
 		m.events.observe(s.Events)
+	case appMsg:
+		m.setApp(model.AppSnapshot(msg))
 	case logMsg:
 		m.addLogs(logs.Line(msg))
 	case logBatchMsg:
@@ -146,7 +166,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *tuiModel) addLogs(ls ...logs.Line) {
 	for _, l := range ls[max(len(ls)-logCap, 0):] {
-		m.logs = append(m.logs, logEntry{Line: l, view: logRows(l, 0)[0]})
+		m.logs = append(m.logs, logEntry{Line: l, workload: m.owner[l.Pod], view: logRows(l, 0)[0]})
 	}
 	if len(m.logs) > logCap {
 		m.logs = m.logs[len(m.logs)-logCap:]
@@ -158,7 +178,16 @@ func (m *tuiModel) key(k string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "tab":
-		m.focus = (m.focus + 1) % len(m.panels())
+		m.nextFocus()
+	case "[":
+		m.selectBy(-1)
+	case "]":
+		m.selectBy(1)
+	case "f":
+		if m.app != nil {
+			m.pinned = !m.pinned
+			m.reselect()
+		}
 	case "e":
 		m.warnOnly = !m.warnOnly
 		m.scroll[panelEvents] = 0
@@ -170,9 +199,17 @@ func (m *tuiModel) key(k string) tea.Cmd {
 	case "right", "l":
 		m.panBy(1)
 	case "up", "k":
-		m.scrollBy(-1, false)
+		if m.overview {
+			m.selectBy(-1)
+		} else {
+			m.scrollBy(-1, false)
+		}
 	case "down", "j":
-		m.scrollBy(1, false)
+		if m.overview {
+			m.selectBy(1)
+		} else {
+			m.scrollBy(1, false)
+		}
 	case "pgup":
 		m.scrollBy(-1, true)
 	case "pgdown":
@@ -184,7 +221,7 @@ func (m *tuiModel) key(k string) tea.Cmd {
 // scrollBy moves the focused panel by dir lines, or by dir pages.
 func (m *tuiModel) scrollBy(dir int, page bool) {
 	ps := m.panels()
-	h := m.heights(len(m.header()), ps)[m.focus]
+	h := m.heights(len(m.top()), ps)[m.focus]
 	p := ps[m.focus]
 	if page {
 		dir *= max(1, h-1)
@@ -202,7 +239,7 @@ func (m *tuiModel) panBy(dir int) {
 		return
 	}
 	ps := m.panels()
-	p, h := ps[m.focus], m.heights(len(m.header()), ps)[m.focus]
+	p, h := ps[m.focus], m.heights(len(m.top()), ps)[m.focus]
 	start, end := window(p, h, m.scroll[m.focus])
 	step := max(m.width/4, 8)
 	m.hscroll[m.focus] = min(max(m.hscroll[m.focus]+dir*step, 0), panLimit(p.render(start, end), m.innerWidth()))
@@ -248,10 +285,13 @@ type panel struct {
 }
 
 func (m *tuiModel) View() string {
-	if m.snap == nil {
+	if m.snap == nil && m.app == nil {
 		return "kubemon: waiting for the first snapshot…"
 	}
-	out := m.header()
+	out := m.top()
+	if m.snap == nil { // an app without workloads
+		return m.fit(append(out, styleDim.Render(m.footer())))
+	}
 	inner := m.innerWidth()
 	ps := m.panels()
 	hs := m.heights(len(out), ps)
@@ -277,15 +317,31 @@ func (m *tuiModel) View() string {
 			title += fmt.Sprintf(" · col %d", pan+1)
 		}
 		accent := colorDim
-		if i == m.focus {
+		if i == m.focus && !m.overview {
 			accent, title = colorFocus, styleBold.Foreground(colorFocus).Render("▸ "+title)
 		} else {
 			title = styleDim.Render(title)
 		}
 		out = append(out, box(title, "", lines, inner, accent)...)
 	}
-	out = append(out, styleDim.Render("tab focus · ↑/↓ pgup/pgdn scroll · ←/→ pan · w wrap · e warnings only · q quit"))
+	out = append(out, styleDim.Render(m.footer()))
+	return m.fit(out)
+}
 
+func (m *tuiModel) footer() string {
+	keys := "tab focus · ↑/↓ pgup/pgdn scroll · ←/→ pan · w wrap · e warnings only · q quit"
+	if m.app != nil {
+		mode := "following"
+		if m.pinned {
+			mode = "pinned"
+		}
+		keys = "[/] workload · f " + mode + " · " + keys
+	}
+	return keys
+}
+
+// fit cuts the view to the terminal.
+func (m *tuiModel) fit(out []string) string {
 	if m.height > 0 && len(out) > m.height {
 		out = out[:m.height]
 	}
@@ -454,15 +510,16 @@ func (m *tuiModel) panels() []panel {
 		{title: fmt.Sprintf("PODS %d", len(m.snap.Pods)), n: len(pods), render: func(a, b int) []string { return renderPodRows(pods[a:b]) }},
 		{title: "EVENTS", n: len(evs), render: func(a, b int) []string { return renderEvents(evs[a:b], 0) }, fromBottom: true},
 	}
+	shown := m.shownLogs()
 	if m.showLogs {
-		ps = append(ps, panel{title: "LOGS", n: len(m.logs), render: m.renderLogs, fromBottom: true})
+		ps = append(ps, panel{title: "LOGS", n: len(shown), render: func(a, b int) []string { return renderLogs(shown[a:b]) }, fromBottom: true})
 	}
 	// Wrapped, an event or log line takes a row count known only once it is
 	// wrapped: wrap them all, and scroll over rows.
 	if w := m.wrapWidth(); w > 0 {
 		ps[panelEvents] = rowsPanel("EVENTS", renderEvents(evs, w))
 		if m.showLogs {
-			ps[panelLogs] = rowsPanel("LOGS", m.wrappedLogs(w))
+			ps[panelLogs] = rowsPanel("LOGS", wrappedLogs(shown, w))
 		}
 	}
 	if m.warnOnly {
@@ -476,11 +533,22 @@ func rowsPanel(title string, rows []string) panel {
 	return panel{title: title, n: len(rows), render: func(a, b int) []string { return rows[a:b] }, fromBottom: true}
 }
 
-// wrappedLogs is every log line wrapped to width columns.
-func (m *tuiModel) wrappedLogs(width int) []string {
-	var rows []string
+// shownLogs are the log lines the logs panel shows: all of them, or those of
+// the selected workload when watching an app.
+func (m *tuiModel) shownLogs() []*logEntry {
+	out := make([]*logEntry, 0, len(m.logs))
 	for i := range m.logs {
-		e := &m.logs[i]
+		if e := &m.logs[i]; m.app == nil || e.workload == m.selected {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// wrappedLogs is every log line wrapped to width columns.
+func wrappedLogs(entries []*logEntry, width int) []string {
+	var rows []string
+	for _, e := range entries {
 		if e.wrapW != width {
 			e.wrapped, e.wrapW = logRows(e.Line, width), width
 		}
@@ -609,9 +677,9 @@ func renderEvents(evs []model.Event, width int) []string {
 	return lines
 }
 
-func (m *tuiModel) renderLogs(start, end int) []string {
-	lines := make([]string, end-start)
-	for i, l := range m.logs[start:end] {
+func renderLogs(entries []*logEntry) []string {
+	lines := make([]string, len(entries))
+	for i, l := range entries {
 		lines[i] = l.view
 	}
 	return lines

@@ -19,33 +19,12 @@ const (
 	sevBad                  // broken until someone acts
 )
 
-// badReasons are statuses (and container reasons) that will not fix themselves.
-var badReasons = map[string]bool{
-	"CrashLoopBackOff":           true,
-	"Error":                      true,
-	"OOMKilled":                  true,
-	"ImagePullBackOff":           true,
-	"ErrImagePull":               true,
-	"InvalidImageName":           true,
-	"CreateContainerConfigError": true,
-	"CreateContainerError":       true,
-	"RunContainerError":          true,
-	"StartError":                 true,
-	"ContainerStatusUnknown":     true,
-	"Evicted":                    true,
-	"Failed":                     true,
-}
-
 // statusSeverity classifies a kubectl-style display status.
 func statusSeverity(status string) severity {
-	isInit := false
-	if rest, ok := strings.CutPrefix(status, "Init:"); ok {
-		status, isInit = rest, true
-	}
 	switch {
-	case badReasons[status], strings.HasPrefix(status, "ExitCode:"), strings.HasPrefix(status, "Signal:"):
+	case model.BadStatus(status):
 		return sevBad
-	case status == "Running" && !isInit:
+	case status == "Running":
 		return sevOK
 	default: // Pending, ContainerCreating, PodInitializing, Terminating, Init:N/M, unknown
 		return sevWarn

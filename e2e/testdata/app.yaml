@@ -1,0 +1,79 @@
+{{- /* ArgoCD app "shop": api and worker tracked by label, cron by annotation
+only, web (an Argo Rollout, when Argo is installed) by label. "other" belongs
+to app shop-other and must not show up. */ -}}
+{{- define "deploy"}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{.Name}}
+  labels:
+    app: {{.Name}}
+{{- if .Instance}}
+    app.kubernetes.io/instance: {{.Instance}}
+{{- end}}
+{{- if .TrackingID}}
+  annotations:
+    argocd.argoproj.io/tracking-id: {{.TrackingID}}
+{{- end}}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{.Name}}
+  template:
+    metadata:
+      labels:
+        app: {{.Name}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: web
+          image: {{.Image}}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 2
+{{- end}}
+{{- template "deploy" (dict "Name" "api" "Instance" "shop" "Image" .Image)}}
+---
+{{- template "deploy" (dict "Name" "worker" "Instance" "shop" "Image" .Image)}}
+---
+{{- template "deploy" (dict "Name" "cron" "TrackingID" (printf "shop:apps/Deployment:%s/cron" .Namespace) "Image" .Image)}}
+---
+{{- template "deploy" (dict "Name" "other" "Instance" "shop-other" "Image" .Image)}}
+{{- if .Argo}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: web
+  labels:
+    app: web
+    app.kubernetes.io/instance: shop
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: web
+          image: {{.Image}}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 2
+  strategy:
+    canary:
+      steps:
+        - setWeight: 50
+        - pause: {duration: 5s}
+{{- end}}

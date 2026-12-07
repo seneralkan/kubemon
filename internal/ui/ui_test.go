@@ -17,7 +17,7 @@ func TestPumpBatchesBufferedLines(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var batches [][]logs.Line
-	pump(ctx, Input{Snapshots: make(chan model.Snapshot), Logs: lines}, func(model.Snapshot) {},
+	pump(ctx, make(chan model.Snapshot), lines, func(model.Snapshot) {},
 		func(b []logs.Line) { batches = append(batches, b); cancel() }, 20*time.Millisecond)
 	if len(batches) != 1 || len(batches[0]) != 5 || batches[0][4].Text != "4" {
 		t.Errorf("batches = %v, want one batch of 5 lines", batches)
@@ -35,7 +35,7 @@ func TestPumpLingerCollectsLateLines(t *testing.T) {
 		close(lines) // ends the linger early
 	}()
 	var batches [][]logs.Line
-	pump(ctx, Input{Snapshots: make(chan model.Snapshot), Logs: lines}, func(model.Snapshot) {},
+	pump(ctx, make(chan model.Snapshot), lines, func(model.Snapshot) {},
 		func(b []logs.Line) { batches = append(batches, b); cancel() }, 10*time.Second)
 	if len(batches) != 1 || len(batches[0]) != 3 {
 		t.Errorf("batches = %v, want one batch of 3 lines", batches)
@@ -54,7 +54,7 @@ func TestPumpDrainsInBatches(t *testing.T) {
 
 	var sizes []int
 	var order []string
-	pump(ctx, Input{Snapshots: snaps, Logs: lines},
+	pump(ctx, snaps, lines,
 		func(model.Snapshot) { order = append(order, "snap") },
 		func(b []logs.Line) { sizes = append(sizes, len(b)); order = append(order, "logs") }, logLinger)
 	if fmt.Sprint(sizes) != "[200 200 200 200 200]" {

@@ -44,7 +44,16 @@ var (
 //go:embed testdata/*.yaml
 var testdata embed.FS
 
-var manifests = template.Must(template.ParseFS(testdata, "testdata/*.yaml"))
+var manifests = template.Must(template.New("e2e").Funcs(template.FuncMap{"dict": dict}).ParseFS(testdata, "testdata/*.yaml"))
+
+// dict builds a map from key, value pairs, to pass several values to a template.
+func dict(kv ...any) map[string]any {
+	m := make(map[string]any, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[fmt.Sprint(kv[i])] = kv[i+1]
+	}
+	return m
+}
 
 func TestMain(m *testing.M) {
 	if err := setup(); err != nil {

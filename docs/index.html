@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kubemon: watch a Kubernetes release as it happens</title>
-<meta name="description" content="kubemon follows one Deployment or Argo Rollout through a release: canary steps or blue-green promotion, pods by revision, events, logs and analysis, live in one terminal view.">
+<meta name="description" content="kubemon follows a Deployment or Argo Rollout, or every workload of an ArgoCD app, through a release: canary steps or blue-green promotion, pods by revision, events, logs and analysis, live in one terminal view.">
 <meta property="og:title" content="kubemon">
 <meta property="og:description" content="Watch one Kubernetes release, not the whole cluster. Canary steps, pods by revision, events, logs and analysis in one terminal view.">
 <meta property="og:type" content="website">
@@ -85,6 +85,7 @@
   .bar nav { display: flex; gap: 22px; font-size: 15px; color: var(--muted); }
   .bar nav a { text-decoration: none; }
   .bar nav a:hover { color: var(--ink); }
+  @media (max-width: 640px) { .bar nav a.sect { display: none; } }
 
   /* hero */
   .hero { padding: 56px 0 40px; }
@@ -247,8 +248,9 @@
       kubemon
     </a>
     <nav>
-      <a href="#canary">Canary</a>
-      <a href="#blue-green">Blue-green</a>
+      <a class="sect" href="#canary">Canary</a>
+      <a class="sect" href="#blue-green">Blue-green</a>
+      <a class="sect" href="#app">Whole app</a>
       <a href="#usage">Usage</a>
       <a href="https://github.com/seneralkan/kubemon">GitHub</a>
     </nav>
@@ -256,9 +258,9 @@
 
   <main>
     <div class="hero">
-      <p class="eyebrow">Deployments · Argo Rollouts canary and blue-green</p>
+      <p class="eyebrow">Deployments · Argo Rollouts canary and blue-green · whole ArgoCD apps</p>
       <h1>Watch one release, not the whole cluster.</h1>
-      <p class="lede">kubemon follows a single Deployment or Argo Rollout from its first new pod to its last old one. <strong>Canary steps or blue-green promotion, pods grouped by revision, the target's events, the new pods' logs and analysis results</strong> are live in one terminal view, so you can tell what your change is doing while it rolls out.</p>
+      <p class="lede">kubemon follows a Deployment or Argo Rollout from its first new pod to its last old one, or every workload of an ArgoCD app at once. <strong>Canary steps or blue-green promotion, pods grouped by revision, the target's events, the new pods' logs and analysis results</strong> are live in one terminal view, so you can tell what your change is doing while it rolls out.</p>
 
       <div class="install">
         <div class="cmd">
@@ -450,6 +452,49 @@
       </div>
     </section>
 
+    <section id="app" aria-labelledby="app-h">
+      <h2 id="app-h">A whole ArgoCD app</h2>
+      <p class="sub">An app often ships more than one workload: a Rollout for the API, Deployments for workers, consumers and crons. <code>kubemon app NAME</code> watches all of them at once. The ones being released, or not healthy, come first; below them is the full view of the one you pick. The output is from <code>kubemon demo --app -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>Every workload of the app, from ArgoCD's own tracking</h3>
+            <p>kubemon finds the workloads by the <code>app.kubernetes.io/instance</code> label or the <code>argocd.argoproj.io/tracking-id</code> annotation ArgoCD writes on them, so it needs no access to ArgoCD. In plain output each line starts with its workload.</p>
+          </div>
+<pre class="log"><span class="d">16:11:36</span> app checkout in payments · <span class="w">Progressing</span> · 4 workloads · matched by annotation argocd.argoproj.io/tracking-id checkout
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-worker]</span> Deployment payments/checkout-worker · RollingUpdate · <span class="w">Progressing</span>
+<span class="d">16:11:36</span> <span class="i">[ro/checkout]</span> Rollout payments/checkout · Canary · <span class="w">Progressing</span> · step 1/5 · setWeight: 20 · weight 0%
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-consumer]</span> Deployment payments/checkout-consumer · RollingUpdate · <span class="ok">Healthy</span>
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-cron-api]</span> Deployment payments/checkout-cron-api · RollingUpdate · <span class="ok">Healthy</span></pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A workload outside the release breaks, and comes forward</h3>
+            <p>The consumer is not part of the release, but one of its pods is OOMKilled halfway through. In the TUI its line moves to the top of the overview with the problem next to it, so you see it without switching tools.</p>
+          </div>
+<pre class="log"><span class="d">16:11:44</span> <span class="i">[deploy/checkout-consumer]</span> rollout phase Healthy → <span class="w">Progressing</span> · message: 1 of 2 updated replicas available
+<span class="d">16:11:44</span> <span class="i">[deploy/checkout-consumer]</span> pod checkout-consumer-0dee2b99a-p8r1c Running → <span class="b">OOMKilled</span> · ready 1/1 → 0/1 — app: OOMKilled
+<span class="d">16:11:45</span> <span class="i">[deploy/checkout-consumer]</span> [checkout-consumer-0dee2b99a-p8r1c/app] (previous) fatal error: runtime: out of memory
+<span class="d">16:11:45</span> <span class="i">[deploy/checkout-consumer]</span> pod checkout-consumer-0dee2b99a-p8r1c OOMKilled → <span class="b">CrashLoopBackOff</span> · restarted (OOMKilled, exit 137), 1 total</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>Done when every workload is Healthy</h3>
+            <p>With <code>--wait</code>, <code>kubemon app</code> exits 0 once all workloads are Healthy and 1 as soon as any is Degraded or Aborted, naming it. In the TUI, <code>[</code> and <code>]</code> switch workloads and <code>f</code> follows the one that changed last.</p>
+          </div>
+<pre class="log"><span class="d">16:11:53</span> app phase Progressing → <span class="ok">Healthy</span>
+<span class="d">16:11:53</span> final Rollout payments/checkout: <span class="ok">Healthy</span> · 4/4 ready · 4 pods · 1 restarts · 2 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-worker: <span class="ok">Healthy</span> · 2/2 ready · 2 pods · 0 restarts · 0 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-consumer: <span class="ok">Healthy</span> · 2/2 ready · 2 pods · 1 restarts · 1 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-cron-api: <span class="ok">Healthy</span> · 1/1 ready · 1 pods · 0 restarts · 0 warnings
+<span class="d">16:11:53</span> final app checkout: <span class="ok">Healthy</span> · 4/4 Healthy</pre>
+        </li>
+      </ol>
+    </section>
+
     <section aria-labelledby="screen">
       <h2 id="screen">What's on the screen</h2>
       <p class="sub">kubemon uses watches (informers), not polling, so changes show up as they happen.</p>
@@ -470,16 +515,25 @@
           <h3><span class="dot"></span>Logs of the new revision</h3>
           <p>The new pods' logs are followed as each pod starts, and a crashed container's previous logs are fetched automatically. Long JSON lines can be panned or wrapped.</p>
         </div>
+        <div class="part">
+          <h3><span class="dot"></span>Every workload of an app</h3>
+          <p>With <code>kubemon app</code>, one line per Deployment and Rollout of an ArgoCD app on top: phase, step, ready count and the worst problem. The ones being released or broken come first; <code>[</code> <code>]</code> pick which one fills the view below.</p>
+        </div>
+        <div class="part">
+          <h3><span class="dot"></span>Ready for CI</h3>
+          <p><code>-o plain</code> prints one timestamped line per change, <code>-o json</code> an NDJSON stream. With <code>--wait</code> the exit code says whether the release, or the whole app, finished healthy, failed or timed out.</p>
+        </div>
       </div>
     </section>
 
     <section id="demo" aria-labelledby="demo-h">
       <h2 id="demo-h">Try it without a cluster</h2>
-      <p class="sub">The demo plays a scripted Argo release through the real UI. A <code>checkout</code> Rollout goes from 1.41.0 to 1.42.0. In the canary version one pod fails its readiness probe and one is OOMKilled, then the analysis runs and the canary is promoted. In the blue-green version the preview comes up, a pre-promotion analysis checks it, and the active service switches over.</p>
+      <p class="sub">The demo plays a scripted Argo release through the real UI. A <code>checkout</code> Rollout goes from 1.41.0 to 1.42.0. In the canary version one pod fails its readiness probe and one is OOMKilled, then the analysis runs and the canary is promoted. In the blue-green version the preview comes up, a pre-promotion analysis checks it, and the active service switches over. With <code>--app</code> the canary is one workload of an ArgoCD app, next to a worker that rolls out with it and a consumer that crash-loops for a while.</p>
 <pre class="log"><span class="d">$</span> kubemon demo                       <span class="d"># canary release in the TUI</span>
 <span class="d">$</span> kubemon demo --fail                <span class="d"># the analysis fails and the rollout is aborted</span>
 <span class="d">$</span> kubemon demo --blue-green          <span class="d"># blue-green, with a pre-promotion analysis</span>
 <span class="d">$</span> kubemon demo --blue-green --fail   <span class="d"># the pre-promotion analysis fails</span>
+<span class="d">$</span> kubemon demo --app                 <span class="d"># the canary as one workload of an ArgoCD app</span>
 <span class="d">$</span> kubemon demo -o plain --step 300ms <span class="d"># plain text, faster</span></pre>
     </section>
 
@@ -495,6 +549,9 @@
 <span class="d"># any label selector</span>
 <span class="d">$</span> kubemon pods -l app=checkout
 
+<span class="d"># every Deployment and Rollout of ArgoCD app checkout</span>
+<span class="d">$</span> kubemon app checkout -n payments --logs
+
 <span class="d"># CI: plain output, block until the release is done</span>
 <span class="d">$</span> kubemon rollout rollout/checkout -o plain --wait --timeout 20m
 
@@ -508,7 +565,7 @@
             <thead><tr><th>Code</th><th>Meaning</th></tr></thead>
             <tbody>
               <tr><td class="code-0">0</td><td>healthy, or not waiting</td></tr>
-              <tr><td class="code-1">1</td><td>release degraded, aborted, or target deleted</td></tr>
+              <tr><td class="code-1">1</td><td>release degraded, aborted, or target deleted; for <code>app</code>, any workload</td></tr>
               <tr><td class="code-2">2</td><td>timed out or stopped before the release finished</td></tr>
               <tr><td class="code-3">3</td><td>error, e.g. kubeconfig or target not found</td></tr>
             </tbody>
@@ -523,6 +580,8 @@
               <tr><td>↑ ↓</td><td>scroll, <code>pgup</code>/<code>pgdn</code> by page</td></tr>
               <tr><td>← →</td><td>pan sideways to read long lines</td></tr>
               <tr><td>w</td><td>wrap long event and log lines</td></tr>
+              <tr><td>[ ]</td><td>previous / next workload of an app</td></tr>
+              <tr><td>f</td><td>app: follow the latest change, or keep your pick</td></tr>
               <tr><td>e</td><td>warnings-only events</td></tr>
               <tr><td>q</td><td>quit</td></tr>
             </tbody>
