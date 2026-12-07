@@ -48,11 +48,12 @@ type Pod struct {
 	Name       string      `json:"name,omitempty"`
 	Namespace  string      `json:"namespace,omitempty"`
 	Node       string      `json:"node,omitempty"`
-	Hash       string      `json:"hash"`   // pod-template-hash or rollouts-pod-template-hash: which revision it belongs to
-	Phase      string      `json:"phase"`  // raw pod phase
-	Status     string      `json:"status"` // kubectl-style display status: Running, CrashLoopBackOff, Init:0/1, Terminating, ...
-	Ready      int         `json:"ready"`  // ready app containers
-	Total      int         `json:"total"`  // app containers
+	Hash       string      `json:"hash"`                 // pod-template-hash or rollouts-pod-template-hash: which revision it belongs to
+	ReplicaSet string      `json:"replicaSet,omitempty"` // controlling ReplicaSet
+	Phase      string      `json:"phase"`                // raw pod phase
+	Status     string      `json:"status"`               // kubectl-style display status: Running, CrashLoopBackOff, Init:0/1, Terminating, ...
+	Ready      int         `json:"ready"`                // ready app containers
+	Total      int         `json:"total"`                // app containers
 	Restarts   int32       `json:"restarts"`
 	Created    time.Time   `json:"created,omitzero"`
 	Scheduled  time.Time   `json:"scheduled,omitzero"` // PodScheduled condition true, zero if not yet

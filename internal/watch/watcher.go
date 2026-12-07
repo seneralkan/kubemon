@@ -36,7 +36,17 @@ type Watcher struct {
 	pods     corelisters.PodLister
 	rs       appslisters.ReplicaSetLister
 	eventInf cache.SharedIndexInformer
+
+	// wake, when set, decides alone which pod and ReplicaSet changes call
+	// notify, and events concern only what related marks.
+	wake func(metav1.Object) bool
 }
+
+// Wake makes the watcher call notify only for pods and ReplicaSets wake
+// accepts, and for events of objects related accepts. A namespace-wide
+// watcher (selector "") uses it to ignore everything outside its interest.
+// Call before Start.
+func (w *Watcher) Wake(wake func(metav1.Object) bool) { w.wake = wake }
 
 // New creates a watcher. selector is a label selector string ("" matches
 // everything). related optionally marks extra event objects as relevant (e.g.
@@ -68,10 +78,22 @@ func (w *Watcher) Start(ctx context.Context, notify func()) error {
 	if err := w.checkAccess(ctx); err != nil {
 		return err
 	}
+	onObject := func(o any) {
+		if w.wake == nil {
+			notify()
+			return
+		}
+		if d, ok := o.(cache.DeletedFinalStateUnknown); ok {
+			o = d.Obj
+		}
+		if m, ok := o.(metav1.Object); !ok || w.wake(m) {
+			notify()
+		}
+	}
 	h := cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(any) { notify() },
-		UpdateFunc: func(any, any) { notify() },
-		DeleteFunc: func(any) { notify() },
+		AddFunc:    onObject,
+		UpdateFunc: func(_, o any) { onObject(o) },
+		DeleteFunc: onObject,
 	}
 	for _, inf := range []cache.SharedIndexInformer{
 		w.objects.Core().V1().Pods().Informer(),
@@ -139,6 +161,9 @@ func (w *Watcher) checkAccess(ctx context.Context) error {
 // concerns reports whether an event's object is a watched pod or ReplicaSet,
 // or marked related by the caller.
 func (w *Watcher) concerns(kind, name string) bool {
+	if w.wake != nil {
+		return w.related(kind, name)
+	}
 	switch kind {
 	case "Pod":
 		if _, err := w.pods.Pods(w.namespace).Get(name); err == nil {

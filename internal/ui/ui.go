@@ -28,12 +28,16 @@ type Options struct {
 	Mode     Mode
 	Out      io.Writer
 	ShowLogs bool
+	// OnSelect is called with the workload key when the TUI selects another
+	// workload of an app (Input.Apps), so logs can follow it.
+	OnSelect func(key string)
 }
 
 // Input is what the renderer consumes. Snapshots are latest-wins: a slow
 // renderer only ever sees the newest state. Logs may be nil.
 type Input struct {
 	Snapshots <-chan model.Snapshot
+	Apps      <-chan model.AppSnapshot // instead of Snapshots: every workload of an app
 	Logs      <-chan logs.Line
 }
 
@@ -48,13 +52,23 @@ func Run(ctx context.Context, o Options, in Input) error {
 	case ModeTUI:
 		return runTUI(ctx, o, in)
 	case ModePlain, "":
+		if in.Apps != nil {
+			p := newPlainApp(o.Out, time.Now)
+			pump(ctx, in.Apps, in.Logs, p.snapshot, eachLine(p.log), 0)
+			p.final()
+			return nil
+		}
 		p := newPlain(o.Out, time.Now)
-		pump(ctx, in, p.snapshot, eachLine(p.log), 0)
+		pump(ctx, in.Snapshots, in.Logs, p.snapshot, eachLine(p.log), 0)
 		p.final()
 		return nil
 	case ModeJSON:
 		j := newJSON(o.Out)
-		pump(ctx, in, j.snapshot, eachLine(j.log), 0)
+		if in.Apps != nil {
+			pump(ctx, in.Apps, in.Logs, j.app, eachLine(j.log), 0)
+			return nil
+		}
+		pump(ctx, in.Snapshots, in.Logs, j.snapshot, eachLine(j.log), 0)
 		return nil
 	default:
 		return fmt.Errorf("ui: unknown mode %q", o.Mode)
@@ -82,8 +96,7 @@ func eachLine(f func(logs.Line)) func([]logs.Line) {
 // callback per batch rather than per line. Before returning it flushes whatever
 // is already waiting: buffered log lines first, then the pending snapshot, so
 // the final state is the last thing rendered.
-func pump(ctx context.Context, in Input, snap func(model.Snapshot), batch func([]logs.Line), linger time.Duration) {
-	lines := in.Logs
+func pump[S any](ctx context.Context, snaps <-chan S, lines <-chan logs.Line, snap func(S), batch func([]logs.Line), linger time.Duration) {
 	defer func() {
 		for left := maxDrain; left > 0; {
 			limit := min(maxBatch, left)
@@ -97,7 +110,7 @@ func pump(ctx context.Context, in Input, snap func(model.Snapshot), batch func([
 			left -= len(b)
 		}
 		select {
-		case s, ok := <-in.Snapshots:
+		case s, ok := <-snaps:
 			if ok {
 				snap(s)
 			}
@@ -108,7 +121,7 @@ func pump(ctx context.Context, in Input, snap func(model.Snapshot), batch func([
 		select {
 		case <-ctx.Done():
 			return
-		case s, ok := <-in.Snapshots:
+		case s, ok := <-snaps:
 			if !ok {
 				return
 			}

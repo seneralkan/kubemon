@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/seneralkan/kubemon/internal/model"
 )
@@ -34,6 +35,9 @@ func ConvertPod(p *corev1.Pod) model.Pod {
 		Total:     len(p.Spec.Containers),
 		Created:   p.CreationTimestamp.Time,
 		Deleting:  p.DeletionTimestamp != nil,
+	}
+	if ref := metav1.GetControllerOf(p); ref != nil && ref.Kind == "ReplicaSet" {
+		out.ReplicaSet = ref.Name
 	}
 	for _, c := range p.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {

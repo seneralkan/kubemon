@@ -15,6 +15,7 @@ import (
 type plain struct {
 	w      io.Writer
 	now    func() time.Time
+	prefix string // "[ro/web] " when one of several workloads
 	last   *model.Snapshot
 	events eventTracker
 }
@@ -27,7 +28,7 @@ func (p *plain) printf(t time.Time, format string, args ...any) {
 	if t.IsZero() {
 		t = p.now()
 	}
-	fmt.Fprintf(p.w, "%s %s\n", t.Format("15:04:05"), fmt.Sprintf(format, args...))
+	fmt.Fprintf(p.w, "%s %s%s\n", t.Format("15:04:05"), p.prefix, fmt.Sprintf(format, args...))
 }
 
 func (p *plain) snapshot(s model.Snapshot) {
