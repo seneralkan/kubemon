@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kubemon: watch a Kubernetes release as it happens</title>
-<meta name="description" content="kubemon follows one Deployment or Argo Rollout through a release: canary steps, pods by revision, events, logs and analysis, live in one terminal view.">
+<meta name="description" content="kubemon follows one Deployment or Argo Rollout through a release: canary steps or blue-green promotion, pods by revision, events, logs and analysis, live in one terminal view.">
 <meta property="og:title" content="kubemon">
 <meta property="og:description" content="Watch one Kubernetes release, not the whole cluster. Canary steps, pods by revision, events, logs and analysis in one terminal view.">
 <meta property="og:type" content="website">
@@ -162,12 +162,55 @@
     margin: 0; background: var(--term-bg); color: var(--term-ink);
     border-radius: 8px; padding: 16px 18px; overflow-x: auto;
     font: 13px/1.7 var(--mono); white-space: pre;
+    align-self: start;
+    scrollbar-width: thin;
+    scrollbar-color: #36423c transparent;
   }
+  .log::-webkit-scrollbar { height: 8px; }
+  .log::-webkit-scrollbar-track { background: transparent; }
+  .log::-webkit-scrollbar-thumb { background: #36423c; border-radius: 4px; }
   .log .d { color: var(--term-dim); }
   .log .ok { color: var(--t-ok); }
   .log .w { color: var(--t-warn); }
   .log .b { color: var(--t-bad); }
   .log .i { color: var(--t-info); }
+
+  /* blue-green stages */
+  .stages { list-style: none; margin: 0; padding: 0; counter-reset: stage; }
+  .stage {
+    counter-increment: stage;
+    position: relative;
+    display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 28px;
+    padding: 0 0 36px 52px;
+  }
+  .stage::before {
+    content: counter(stage);
+    position: absolute; left: 0; top: 0;
+    width: 32px; height: 32px; border-radius: 50%;
+    display: grid; place-items: center;
+    font: 500 14px var(--mono);
+    background: var(--surface); border: 1px solid var(--line); color: var(--ink);
+  }
+  .stage::after {
+    content: ""; position: absolute; left: 16px; top: 40px; bottom: 8px;
+    border-left: 1px dashed var(--line);
+  }
+  .stage:last-child { padding-bottom: 0; }
+  .stage:last-child::after { display: none; }
+  .stage.blue::before { border-color: var(--accent); color: var(--accent); }
+  .stage h3 { font-size: 18px; font-weight: 600; margin: 4px 0 8px; }
+  .stage p { margin: 0; color: var(--muted); }
+  .stage p + p { margin-top: 10px; }
+  @media (max-width: 820px) { .stage { grid-template-columns: 1fr; gap: 14px; } }
+  @media (max-width: 560px) { .stage { padding-left: 44px; } }
+
+  .abort {
+    margin-top: 40px; padding: 24px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--surface);
+  }
+  .abort h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; display: flex; align-items: center; gap: 10px; }
+  .abort h3 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
+  .abort p { margin: 0 0 16px; color: var(--muted); }
 
   /* screen parts */
   .parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -203,17 +246,17 @@
       kubemon
     </a>
     <nav>
+      <a href="#blue-green">Blue-green</a>
       <a href="#usage">Usage</a>
-      <a href="https://github.com/seneralkan/kubemon/releases">Releases</a>
       <a href="https://github.com/seneralkan/kubemon">GitHub</a>
     </nav>
   </header>
 
   <main>
     <div class="hero">
-      <p class="eyebrow">for Deployments and Argo Rollouts</p>
+      <p class="eyebrow">Deployments · Argo Rollouts canary and blue-green</p>
       <h1>Watch one release, not the whole cluster.</h1>
-      <p class="lede">kubemon follows a single Deployment or Argo Rollout from its first new pod to its last old one. <strong>Canary steps, pods grouped by revision, the target's events, the new pods' logs and analysis results</strong> are live in one terminal view, so you can tell what your change is doing while it rolls out.</p>
+      <p class="lede">kubemon follows a single Deployment or Argo Rollout from its first new pod to its last old one. <strong>Canary steps or blue-green promotion, pods grouped by revision, the target's events, the new pods' logs and analysis results</strong> are live in one terminal view, so you can tell what your change is doing while it rolls out.</p>
 
       <div class="install">
         <div class="cmd">
@@ -272,13 +315,71 @@
         <div class="q">
           <div>
             <h3>Is it waiting for me?</h3>
-            <p>A paused rollout says whether it resumes on its own or waits for a promote. For blue-green you see which revision each service routes to and how long rolling back stays instant.</p>
+            <p>A paused rollout says whether it resumes on its own, with a countdown, or waits for you to promote it. A canary paused indefinitely says so too. For blue-green, see <a href="#blue-green">below</a>.</p>
           </div>
-<pre class="log"><span class="d">13:17:10</span> services active svc/checkout-active → 6d8f9c5b7 · preview svc/checkout-preview → <span class="i">7b4c2e9d1</span>
-<span class="d">13:17:10</span> rollout phase Progressing → <span class="w">Paused</span> · paused, waiting for promote
-<span class="d">13:17:10</span> rollout phase Paused → <span class="ok">Healthy</span> · promoted
-<span class="d">13:17:10</span> services active svc/checkout-active → <span class="i">7b4c2e9d1</span> · preview svc/checkout-preview → 7b4c2e9d1</pre>
+<pre class="log"><span class="d">13:17:10</span> rollout phase Progressing → <span class="w">Paused</span> · step 2/5 · pause: 30s · weight 0% → 20% · paused, resumes in 30s
+<span class="d">13:17:10</span> rollout phase Paused → <span class="ok">Progressing</span> · step 3/5 · setWeight: 50 · resumed</pre>
         </div>
+      </div>
+    </section>
+
+    <section id="blue-green" aria-labelledby="bg-h">
+      <h2 id="bg-h">Blue-green releases</h2>
+      <p class="sub">In a blue-green release the new revision runs next to the old one, and a switch of the active service moves all traffic at once. kubemon shows which revision each service sends traffic to, whether the rollout is waiting for you, and how long rolling back stays instant. The output is from <code>kubemon demo --blue-green -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>The preview comes up next to the active revision</h3>
+            <p>The header names both services and the revision each one routes to. The new revision is labeled <em>preview</em> and the one serving users is labeled <em>active</em>, each with its ready count, so you can see the preview fill up while users stay on the old version.</p>
+          </div>
+<pre class="log"><span class="d">13:38:27</span> services active svc/checkout-active → 6d8f9c5b7 · preview svc/checkout-preview → <span class="i">7b4c2e9d1</span>
+<span class="d">13:38:27</span> revision <span class="i">preview</span> 7b4c2e9d1 #8 checkout:1.42.0 ready <span class="w">0/4</span>
+<span class="d">13:38:27</span> revision <span class="ok">active</span> 6d8f9c5b7 #7 checkout:1.41.0 ready 4/4
+<span class="d">13:38:31</span> revision 7b4c2e9d1 ready 0/4 → <span class="w">3/4</span>
+<span class="d">13:38:33</span> revision 7b4c2e9d1 ready 3/4 → <span class="ok">4/4</span></pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A pre-promotion analysis checks the preview</h3>
+            <p>Pre-promotion and post-promotion AnalysisRuns are labeled as such. Each metric shows its latest value and how many of its planned measurements are done.</p>
+          </div>
+<pre class="log"><span class="d">13:38:33</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9912 1/3 · … latency-p99 0.1821 1/3
+<span class="d">13:38:34</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9941 2/3 · … latency-p99 0.176 2/3
+<span class="d">13:38:35</span> pre-promotion analysis <span class="ok">Successful</span> · <span class="ok">✓</span> smoke-test 0.9938 3/3 · <span class="ok">✓</span> latency-p99 0.1712 3/3</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>It tells you when it waits for you</h3>
+            <p>Without auto-promotion the rollout pauses until someone promotes it. The TUI shows the command to run: <code>kubectl argo rollouts promote checkout -n payments</code>.</p>
+            <p>With <code>autoPromotionSeconds</code> it counts down instead, for example <code>promotes in 25s</code>.</p>
+          </div>
+<pre class="log"><span class="d">13:38:35</span> rollout phase Progressing → <span class="w">Paused</span> · paused, <span class="w">waiting for promote</span> · message: BlueGreenPause
+<span class="d">13:38:37</span> rollout phase Paused → <span class="ok">Healthy</span> · promoted</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>The switch, and the rollback window</h3>
+            <p>After promotion the active service points at the new revision. The old revision stays up for the scale-down delay, and until it's gone, rolling back is only a service switch. The TUI counts this down: <code>scales down in 22s · rollback is instant until then</code>.</p>
+          </div>
+<pre class="log"><span class="d">13:38:37</span> services active svc/checkout-active → <span class="i">7b4c2e9d1</span> · preview svc/checkout-preview → 7b4c2e9d1
+<span class="d">13:38:37</span> revision 7b4c2e9d1 role preview → <span class="ok">active</span>
+<span class="d">13:38:37</span> revision 6d8f9c5b7 role active → old · <span class="w">scales down at 13:38:40</span>
+<span class="d">13:38:39</span> revision 6d8f9c5b7 ready 4/4 → 0/0
+<span class="d">13:38:40</span> event Rollout/checkout RolloutCompleted: Rollout completed update to revision 8 (7b4c2e9d1): Completed blueGreen update</pre>
+        </li>
+      </ol>
+
+      <div class="abort">
+        <h3><span class="dot"></span>When the pre-promotion analysis fails</h3>
+        <p>The active service never moves, so users don't see the new revision. kubemon shows which metric failed and why, and that the preview is scaled down. Try it with <code>kubemon demo --blue-green --fail</code>.</p>
+<pre class="log"><span class="d">13:38:14</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9121 2/3 (1 failed) · … latency-p99 0.2015 2/3
+<span class="d">13:38:14</span> rollout phase Progressing → <span class="b">Aborted</span> · message: RolloutAborted: Rollout aborted update to revision 8
+<span class="d">13:38:14</span> pre-promotion analysis <span class="b">Failed</span> · <span class="b">✗</span> smoke-test 0.9032 3/3 (2 failed) · <span class="ok">✓</span> latency-p99 0.2015 2/3 — Metric "smoke-test" assessed Failed due to failed (2) &gt; failureLimit (1)
+<span class="d">13:38:14</span> revision 7b4c2e9d1 ready 4/4 → 0/0</pre>
       </div>
     </section>
 
@@ -307,10 +408,11 @@
 
     <section id="demo" aria-labelledby="demo-h">
       <h2 id="demo-h">Try it without a cluster</h2>
-      <p class="sub">The demo plays a scripted Argo release through the real UI. A <code>checkout</code> Rollout goes from 1.41.0 to 1.42.0: one pod fails its readiness probe, one is OOMKilled, then the analysis runs and the canary is promoted.</p>
+      <p class="sub">The demo plays a scripted Argo release through the real UI. A <code>checkout</code> Rollout goes from 1.41.0 to 1.42.0. In the canary version one pod fails its readiness probe and one is OOMKilled, then the analysis runs and the canary is promoted. In the blue-green version the preview comes up, a pre-promotion analysis checks it, and the active service switches over.</p>
 <pre class="log"><span class="d">$</span> kubemon demo                       <span class="d"># canary release in the TUI</span>
 <span class="d">$</span> kubemon demo --fail                <span class="d"># the analysis fails and the rollout is aborted</span>
 <span class="d">$</span> kubemon demo --blue-green          <span class="d"># blue-green, with a pre-promotion analysis</span>
+<span class="d">$</span> kubemon demo --blue-green --fail   <span class="d"># the pre-promotion analysis fails</span>
 <span class="d">$</span> kubemon demo -o plain --step 300ms <span class="d"># plain text, faster</span></pre>
     </section>
 
