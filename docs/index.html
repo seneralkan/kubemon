@@ -246,6 +246,7 @@
       kubemon
     </a>
     <nav>
+      <a href="#canary">Canary</a>
       <a href="#blue-green">Blue-green</a>
       <a href="#usage">Usage</a>
       <a href="https://github.com/seneralkan/kubemon">GitHub</a>
@@ -315,11 +316,76 @@
         <div class="q">
           <div>
             <h3>Is it waiting for me?</h3>
-            <p>A paused rollout says whether it resumes on its own, with a countdown, or waits for you to promote it. A canary paused indefinitely says so too. For blue-green, see <a href="#blue-green">below</a>.</p>
+            <p>A paused rollout says whether it resumes on its own, with a countdown, or waits for you to promote it. A canary paused indefinitely says so too. Both release types are walked through step by step below: <a href="#canary">canary</a> and <a href="#blue-green">blue-green</a>.</p>
           </div>
 <pre class="log"><span class="d">13:17:10</span> rollout phase Progressing → <span class="w">Paused</span> · step 2/5 · pause: 30s · weight 0% → 20% · paused, resumes in 30s
 <span class="d">13:17:10</span> rollout phase Paused → <span class="ok">Progressing</span> · step 3/5 · setWeight: 50 · resumed</pre>
         </div>
+      </div>
+    </section>
+
+    <section id="canary" aria-labelledby="canary-h">
+      <h2 id="canary-h">Canary releases</h2>
+      <p class="sub">A canary release moves traffic to the new revision step by step: set a weight, pause, analyze, and so on until it reaches 100%. kubemon shows which step you're on, how much traffic the canary gets, what the analysis says, and whether the stable revision is still there to fall back to. The output is from <code>kubemon demo -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>The canary comes up next to the stable revision</h3>
+            <p>Revisions are labeled <em>canary</em> and <em>stable</em> with their ready counts, so you can see the new pods arrive while stable scales down.</p>
+            <p>In the TUI the steps are a timeline with the current one marked, <code>● 20% ─ ◉ ‖ 5m ─ ○ analysis ─ ○ 100%</code>, next to a bar of the canary's traffic share.</p>
+          </div>
+<pre class="log"><span class="d">13:48:12</span> Rollout payments/checkout · Canary · <span class="w">Progressing</span> · step 1/5 · setWeight: 20 · weight 0%
+<span class="d">13:48:12</span> revision <span class="i">canary</span> 7b4c2e9d1 #8 checkout:1.42.0 ready <span class="w">0/1</span>
+<span class="d">13:48:12</span> revision <span class="ok">stable</span> 6d8f9c5b7 #7 checkout:1.41.0 ready 4/4
+<span class="d">13:48:18</span> revision 7b4c2e9d1 ready 0/1 → <span class="ok">1/1</span>
+<span class="d">13:48:18</span> revision 6d8f9c5b7 ready 4/4 → 3/3</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A pause, with a countdown</h3>
+            <p>A timed pause says when it resumes. A pause without a duration says it waits for promote, and the TUI shows the <code>kubectl argo rollouts promote</code> command.</p>
+            <p>A background analysis, if the Rollout has one, starts measuring here and keeps running until the release ends.</p>
+          </div>
+<pre class="log"><span class="d">13:48:18</span> rollout phase Progressing → <span class="w">Paused</span> · step 2/5 · pause: 30s · weight 0% → <span class="i">20%</span> · paused, <span class="w">resumes in 30s</span>
+<span class="d">13:48:18</span> background analysis <span class="ok">Running</span> · … error-rate 0.0008311 1/∞
+<span class="d">13:48:20</span> rollout phase Paused → <span class="ok">Progressing</span> · step 3/5 · setWeight: 50 · resumed</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>More traffic, then an analysis step</h3>
+            <p>Each weight change shows from where to where. The step's AnalysisRun shows every metric's latest value and how many of its planned measurements are done.</p>
+          </div>
+<pre class="log"><span class="d">13:48:25</span> rollout step 4/5 · analysis · weight 20% → <span class="i">50%</span>
+<span class="d">13:48:25</span> analysis <span class="w">Running</span> · … success-rate 0.9912 1/3 · … latency-p99 0.1821 1/3
+<span class="d">13:48:26</span> analysis <span class="w">Running</span> · … success-rate 0.9941 2/3 · … latency-p99 0.176 2/3
+<span class="d">13:48:27</span> analysis <span class="ok">Successful</span> · <span class="ok">✓</span> success-rate 0.9938 3/3 · <span class="ok">✓</span> latency-p99 0.1712 3/3</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>Promotion to 100%</h3>
+            <p>After the last step the canary becomes the new stable revision, the old one scales down to zero, and the background analysis ends.</p>
+          </div>
+<pre class="log"><span class="d">13:48:28</span> rollout step 5/5 · weight 50% → <span class="i">100%</span>
+<span class="d">13:48:28</span> revision 6d8f9c5b7 ready 2/2 → 0/0
+<span class="d">13:48:29</span> rollout phase Progressing → <span class="ok">Healthy</span>
+<span class="d">13:48:29</span> revision 7b4c2e9d1 role canary → <span class="ok">stable</span>
+<span class="d">13:48:29</span> event Rollout/checkout RolloutCompleted: Rollout completed update to revision 8 (7b4c2e9d1): Completed all 5 canary steps</pre>
+        </li>
+      </ol>
+
+      <div class="abort">
+        <h3><span class="dot"></span>When the analysis fails</h3>
+        <p>The canary's traffic goes back to 0% and the stable revision scales back up. kubemon shows which metric failed and why, and errors from the metrics provider, such as a Prometheus timeout. Try it with <code>kubemon demo --fail</code>.</p>
+<pre class="log"><span class="d">13:48:33</span> analysis <span class="w">Running</span> · … success-rate 0.9121 2/3 (1 failed) · … latency-p99 0.2015 2/3
+<span class="d">13:48:33</span> background analysis <span class="w">Running</span> · … error-rate 0.00112 4/∞ (1 error, Post "http://prometheus.monitoring:9090/api/v1/query": context deadline exceeded)
+<span class="d">13:48:34</span> rollout phase Progressing → <span class="b">Aborted</span> · weight 50% → <span class="i">0%</span> · message: RolloutAborted: Rollout aborted update to revision 8
+<span class="d">13:48:34</span> analysis <span class="b">Failed</span> · <span class="b">✗</span> success-rate 0.9032 3/3 (2 failed) · <span class="ok">✓</span> latency-p99 0.2015 2/3 — Metric "success-rate" assessed Failed due to failed (2) &gt; failureLimit (1)
+<span class="d">13:48:34</span> revision 7b4c2e9d1 ready 2/2 → 0/0
+<span class="d">13:48:34</span> revision 6d8f9c5b7 ready 2/4 → <span class="ok">4/4</span></pre>
       </div>
     </section>
 
