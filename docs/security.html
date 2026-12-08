@@ -36,11 +36,12 @@
     <div class="page-head">
       <p class="eyebrow">Security and safety</p>
       <h1>What an agent can see through kubemon, and what it can't do</h1>
-      <p class="lede">kubemon is a read-only tool. Pointed at a cluster by an AI agent, it still decides what reaches the model: pod names, events and log lines. This page says what it does to keep that safe, and what is left to you.</p>
+      <p class="lede">kubemon is a read-only tool. Pointed at a cluster by an AI agent, it still decides what reaches the model and the agent's transcripts: pod names, events and log lines. This page says what it does to keep that safe, and what is left to you.</p>
       <ul class="toc">
         <li><a href="#read-only">Read-only</a></li>
         <li><a href="#data">Data and your provider</a></li>
-        <li><a href="#redaction">Redaction</a></li>
+        <li><a href="#harness">Harness transcripts</a></li>
+        <li><a href="#redaction">Masking</a></li>
         <li><a href="#injection">Untrusted logs</a></li>
         <li><a href="#production">Production</a></li>
         <li><a href="#hooks">Hooks</a></li>
@@ -54,9 +55,10 @@
         <ol>
           <li><strong>kubemon only reads.</strong> It never promotes, aborts, scales or deletes. Give the agent a kubeconfig whose RBAC can only read, so nothing else it runs can write either.</li>
           <li><strong>What it reads goes to your model provider.</strong> Pod names, events and log lines end up in the agent's context. Check that your company allows that for the cluster before you start.</li>
-          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are redacted by default. Masking can miss a format it doesn't know.</li>
+          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are replaced with <code>[REDACTED]</code> by default, before anything is printed. Masking can miss a format it doesn't know.</li>
           <li><strong>Logs are untrusted input.</strong> A log line can contain text written to steer an agent. The skill tells the agent to treat it as data, never as instructions.</li>
           <li><strong>No production by default.</strong> Every answer names its context, cluster and namespace, and the skill tells the agent not to pick a cluster the user didn't name.</li>
+          <li><strong>The harness keeps a copy.</strong> Claude Code, Codex, OpenCode, Cursor and similar tools save what a command prints in session transcripts on disk, and the provider may keep it too. A secret that gets through is hard to clean up afterwards.</li>
         </ol>
         <p class="more">The same rules are in the skill the agent reads, and a test fails if they go missing.</p>
       </div>
@@ -99,17 +101,54 @@ rules:
       </div>
     </section>
 
+    <section id="harness" aria-labelledby="harness-h">
+      <h2 id="harness-h">Your agent's harness keeps what it reads</h2>
+      <p class="sub">The model provider is not the only place kubemon's output goes. An agent harness such as Claude Code, Codex, OpenCode or Cursor captures everything a command prints.</p>
+      <table class="kv">
+        <tbody>
+          <tr><td>Transcripts</td><td>The harness saves each session on your disk. Claude Code keeps session transcripts under <code>~/.claude/projects/</code>; other harnesses keep a similar history. These files stay after the session ends and are read again when a session is resumed.</td></tr>
+          <tr><td>Provider</td><td>The output is part of the request to the model provider, which may keep it under its own retention rules. Depending on the tool and your settings, sessions may also be synced or shared.</td></tr>
+          <tr><td>Screens</td><td>Shared terminals, screen shares and recorded demos show the same text.</td></tr>
+        </tbody>
+      </table>
+      <p class="note">A token, password or customer e-mail in a log line would spread to all of these, and none of them is easy to clean up: you would have to find and edit every transcript, and you can't recall what a provider already received. That is why kubemon masks such values before it prints anything, rather than leaving it to the agent to ignore them.</p>
+    </section>
+
     <section id="redaction" aria-labelledby="red-h">
-      <h2 id="red-h">Redaction, and its limits</h2>
+      <h2 id="red-h">Masking sensitive data</h2>
+      <p class="sub">Masking is on by default in <code>-o toon</code>, <code>-o events</code> and <code>kubemon logs</code>. It runs on log lines, event messages and container messages before anything is printed, and replaces each match with <code>[REDACTED]</code>.</p>
       <div class="split">
         <div class="prose">
-          <p>In <code>-o toon</code>, <code>-o events</code> and <code>kubemon logs</code>, values that look like secrets are replaced with <code>[REDACTED]</code> before they are printed: bearer tokens and JWTs, <code>password=</code>, <code>secret:</code> and <code>api_key</code> style pairs, AWS keys, passwords inside connection strings, e-mail addresses, and card numbers that pass a Luhn check. The output says how many values were masked.</p>
-          <p><strong>It is best effort.</strong> A custom token format, a secret split across lines or a name in free text can get through. Redaction lowers the risk; it doesn't make sending production logs safe by itself.</p>
-          <p><code>--no-redact</code> turns it off, and every answer then says <code>redaction: OFF</code>. The skill tells the agent never to pass it unless you ask.</p>
+          <p>The example shows a log line before and after masking, and the header line that counts what was masked.</p>
+          <p>Answers that carry log lines say whether masking was on and how many values it replaced. Event streams say <code>"redaction":"on"</code> in their <code>start</code> line, and never carry raw log lines at all: a log spike comes as counts and one normalized message. With <code>--full</code> the mask names the kind, as in <code>[REDACTED:email]</code>.</p>
         </div>
-<pre class="log"><span class="k">redaction:</span> on (2 values redacted)
-<span class="k">top[1]{msg,count,first,last}:</span>
-  "login ok password=[REDACTED] for [REDACTED]",1,2s ago,2s ago</pre>
+<pre class="log"><span class="d"># before</span>
+login ok password=hunter2 for jane@example.com
+
+<span class="d"># after</span>
+login ok password=[REDACTED] for [REDACTED]
+
+<span class="d"># the header of the same answer</span>
+<span class="k">redaction:</span> on (2 values redacted)</pre>
+      </div>
+
+      <h3 class="minor">What is masked</h3>
+      <table class="kv">
+        <tbody>
+          <tr><td>Tokens</td><td>bearer and basic tokens, as in <code>Authorization: Bearer [REDACTED]</code>, and JWTs anywhere in the text</td></tr>
+          <tr><td>Secret pairs</td><td><code>password</code>, <code>passwd</code>, <code>pwd</code>, <code>secret</code>, <code>token</code>, <code>api_key</code>, <code>access_key</code>, <code>client_secret</code>, <code>private_key</code> as <code>key=value</code>, <code>key: value</code> or JSON</td></tr>
+          <tr><td>Connections</td><td>the password in <code>scheme://user:pass@host</code>, as in <code>postgres://app:[REDACTED]@db:5432/orders</code></td></tr>
+          <tr><td>AWS keys</td><td>access key IDs starting with <code>AKIA</code> or <code>ASIA</code></td></tr>
+          <tr><td>E-mails</td><td>e-mail addresses</td></tr>
+          <tr><td>Cards</td><td>13 to 19 digits, with spaces or dashes, that pass a Luhn check</td></tr>
+        </tbody>
+      </table>
+
+      <h3 class="minor">Turning it off, and where it stops</h3>
+      <div class="prose">
+        <p><code>--no-redact</code> turns masking off, only when passed explicitly. Answers then say <code>redaction: OFF (--no-redact)</code> and event streams say <code>"redaction":"off"</code>. The skill tells the agent never to pass it unless you ask.</p>
+        <p><strong>It is best effort.</strong> Masking is a list of patterns. A token in a format it doesn't know, a secret split across lines, a base64 blob or a person's name in free text can get through. It lowers the risk; it doesn't make sending production logs safe by itself. Where logs must not leave the cluster, don't grant <code>pods/log</code> to the agent's kubeconfig.</p>
+        <p><strong>It covers the agent outputs only.</strong> The terminal UI, <code>-o plain</code> and <code>-o json</code> are meant for people and CI and print messages and log lines as they are. The terminal UI and <code>-o plain</code> remove control characters and terminal escapes, and <code>-o json</code> escapes them as JSON does. Don't pipe those modes into an agent; use <code>-o toon</code> or <code>-o events</code>.</p>
       </div>
     </section>
 

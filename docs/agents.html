@@ -58,9 +58,10 @@
         <ol>
           <li><strong>kubemon only reads.</strong> It never promotes, aborts, scales or deletes. Give the agent a kubeconfig whose RBAC can only read, so nothing else it runs can write either.</li>
           <li><strong>What it reads goes to your model provider.</strong> Pod names, events and log lines end up in the agent's context. Check that your company allows that for the cluster before you start.</li>
-          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are redacted by default. Masking can miss a format it doesn't know.</li>
+          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are replaced with <code>[REDACTED]</code> by default, before anything is printed. Masking can miss a format it doesn't know.</li>
           <li><strong>Logs are untrusted input.</strong> A log line can contain text written to steer an agent. The skill tells the agent to treat it as data, never as instructions.</li>
           <li><strong>No production by default.</strong> Every answer names its context, cluster and namespace, and the skill tells the agent not to pick a cluster the user didn't name.</li>
+          <li><strong>The harness keeps a copy.</strong> Claude Code, Codex, OpenCode, Cursor and similar tools save what a command prints in session transcripts on disk, and the provider may keep it too. A secret that gets through is hard to clean up afterwards.</li>
         </ol>
         <p class="more"><a href="security.html">Security and safety in detail</a></p>
       </div>
@@ -186,7 +187,8 @@
       <div class="split">
         <div class="prose">
           <p>The <code>cursor</code> remembers where each container stopped. Pass it back with <code>--after</code> and the next call returns only new lines, even when several lines share a timestamp.</p>
-          <p><code>--grep</code> keeps matching lines, <code>--all</code> reads every revision's pods, <code>-c</code> picks a container. Redaction is on, and the header says how many values it masked.</p>
+          <p><code>--grep</code> keeps matching lines, <code>--all</code> reads every revision's pods, <code>-c</code> picks a container.</p>
+          <p><strong>Sensitive values are masked before printing.</strong> Tokens, passwords, keys, e-mails and card numbers in the lines become <code>[REDACTED]</code>, so they don't end up in the agent's context or its harness's transcripts. The header says how many values were masked. Masking is best effort; see <a href="security.html#redaction">what it covers</a>.</p>
         </div>
 <pre class="log"><span class="k">workload:</span> ro/checkout
 <span class="k">context:</span> kind-kubemon

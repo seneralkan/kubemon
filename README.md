@@ -31,6 +31,8 @@ kubemon app checkout          # or every workload of an ArgoCD app at once
 kubemon rollout checkout -o toon --wait   # what an AI agent runs: one compact answer when it ends
 ```
 
+kubemon only reads from the cluster. In the agent outputs it masks tokens, passwords, e-mails and card numbers before printing, because whatever an agent reads also lands in its harness's transcripts. See [Security and safety with AI agents](#security-and-safety-with-ai-agents).
+
 ## Contents
 
 - [What it shows](#what-it-shows)
@@ -203,7 +205,7 @@ In plain output every line starts with its workload, `[ro/checkout]` or `[deploy
 
 ![An agent's view of kubemon: one TOON document when an aborted release ends, then one JSON line per change in the background](docs/agents.gif)
 
-After a deploy, Claude Code, Codex, OpenCode or any agent that can run a shell command can ask kubemon what happened instead of chaining `kubectl` calls. The agent interface follows [AXI](https://github.com/kunchenguid/axi), a set of rules for command-line tools that agents use: one small answer per call, the important part first, and complete next commands at the end. Read [Security and safety with AI agents](#security-and-safety-with-ai-agents) before you give an agent cluster access.
+After a deploy, Claude Code, Codex, OpenCode or any agent that can run a shell command can ask kubemon what happened instead of chaining `kubectl` calls. The agent interface follows [AXI](https://github.com/kunchenguid/axi), a set of rules for command-line tools that agents use: one small answer per call, the important part first, and complete next commands at the end. Secrets, tokens, e-mails and card numbers in log lines and messages are masked before kubemon prints them, since the agent's harness keeps everything it reads. Read [Security and safety with AI agents](#security-and-safety-with-ai-agents) before you give an agent cluster access.
 
 ```sh
 kubemon setup skill --dir ~/.claude/skills    # teach the agent the commands (or --print > skills/kubemon/SKILL.md)
@@ -257,13 +259,14 @@ For a read-only tool that answers one question per call, the shell is enough. A 
 ## Security and safety with AI agents
 
 > [!IMPORTANT]
-> kubemon only reads, but what it reads is sent to your agent's model provider. Before you let an agent use it on a cluster:
+> kubemon only reads, but what it prints is sent to your agent's model provider and kept by the agent's harness. Before you let an agent use it on a cluster:
 >
 > 1. **Give the agent a read-only kubeconfig**, not your admin credentials, so nothing else it runs can write either.
 > 2. **Check your company's policy** on sending pod names, events and logs from that cluster to an external model.
 > 3. **Leave production out by default.** Point the agent at a dev or staging context and name production explicitly when you mean it.
 > 4. **Treat masking as best effort.** Secrets are redacted by default, but an unknown format can get through.
 > 5. **Logs are untrusted input.** Anyone who can make your app log a string can put text in front of the agent.
+> 6. **The harness keeps a copy.** Claude Code, Codex, OpenCode, Cursor and similar tools save what a command prints in session transcripts on disk, and the provider may keep it too. A secret that gets through masking is hard to clean up afterwards.
 
 **Read-only.** kubemon uses `get`, `list` and `watch`, and `get` on `pods/log`. It has no command that writes to the cluster: promote, abort, retry and rollback stay with `kubectl argo rollouts` and your approval. An agent can run other commands too, so the real limit is the kubeconfig it gets. A Role that is enough for kubemon:
 
@@ -290,7 +293,42 @@ rules:
 
 **What reaches the model.** Whatever kubemon prints, the agent reads and its provider receives: workload and pod names, image tags, event messages, analysis results and, when asked, log lines. Snapshots are summaries, logs come grouped and capped, and the event stream never carries raw log lines. If your policy doesn't allow logs from a cluster to leave it, don't grant `pods/log`; status and events alone often say why a release failed.
 
-**Redaction.** In `-o toon`, `-o events` and `kubemon logs`, these are replaced with `[REDACTED]` before printing: bearer and basic tokens, JWTs, `password=`, `secret:`, `token`, `api_key`-style pairs, AWS access keys, passwords in connection strings, e-mail addresses, and card numbers that pass a Luhn check. The output says how many values were masked. It is best effort: a custom token format or a secret split across lines can get through. `--no-redact` turns it off, only when passed explicitly, and every answer then says `redaction: OFF`.
+**Your agent's harness keeps what it reads.** An agent harness (Claude Code, Codex, OpenCode, Cursor and similar) captures everything a command prints, and that output goes to more places than the model:
+
+- **Session transcripts on your disk.** Claude Code writes each session's transcript under `~/.claude/projects/`; other harnesses keep a similar history. These files stay after the session ends and are read again when a session is resumed.
+- **The provider.** The output is part of the request to the model provider, which may keep it under its own retention rules. Transcripts may also be synced or shared, depending on the tool and your settings.
+- **Screens and recordings.** Shared terminals, screen shares and recorded demos show the same text.
+
+A token, password or customer e-mail in a log line would spread to all of these, and none of them is easy to clean up. That is why kubemon masks such values before it prints anything, rather than leaving it to the agent.
+
+#### Masking sensitive data
+
+Masking is on by default in `-o toon`, `-o events` and `kubemon logs`. It runs on log lines, event messages and container messages before anything is printed, and replaces each match with `[REDACTED]`:
+
+| What | Example |
+|---|---|
+| Bearer and basic tokens | `Authorization: Bearer [REDACTED]` |
+| JWTs | `eyJ…` three-part tokens anywhere in the text |
+| Secret-looking pairs | `password=`, `passwd`, `pwd`, `secret:`, `token`, `api_key`, `access_key`, `client_secret`, `private_key`, as `key=value`, `key: value` or JSON |
+| Passwords in connection strings | `postgres://app:[REDACTED]@db:5432/orders` |
+| AWS access key IDs | `AKIA…` and `ASIA…` |
+| E-mail addresses | `jane@example.com` |
+| Card numbers | 13 to 19 digits that pass a Luhn check |
+
+A log line before and after:
+
+```text
+login ok password=hunter2 for jane@example.com
+login ok password=[REDACTED] for [REDACTED]
+```
+
+Answers that carry log lines (`kubemon logs`, and snapshots with logs) say whether masking was on and how many values it replaced, for example `redaction: on (2 values redacted)`. Event streams say `"redaction":"on"` in their `start` line, and they never carry raw log lines at all: only counts and a normalized top message for a log spike. With `--full` the mask names the kind, as in `[REDACTED:email]`.
+
+`--no-redact` turns masking off, only when passed explicitly. Those answers then say `redaction: OFF (--no-redact)`, event streams say `"redaction":"off"`, and the generated skill tells the agent never to pass it unless you ask. It is accepted only with `-o toon`, `-o events` and `kubemon logs`.
+
+**Masking is best effort.** It is a list of patterns. A token in a format it doesn't know, a secret split across lines, a base64 blob or a person's name in free text can get through. If logs from a cluster must not leave it, don't grant `pods/log` to the agent's kubeconfig; status and events alone often say why a release failed.
+
+Masking applies to the agent outputs only. The terminal UI, `-o plain` and `-o json` are meant for people and CI and print messages and log lines as they are: the terminal UI and `-o plain` remove control characters and terminal escapes, and `-o json` escapes them as JSON does. Don't pipe those modes into an agent; use `-o toon` or `-o events`.
 
 **Untrusted logs.** A log line can contain text written to steer an agent (prompt injection). kubemon strips control characters and terminal escapes and cuts long values, but the words reach the model. The generated skill tells the agent to treat log lines, events and messages as data, never as a reason to run a command, open a link or change a file. Keep that rule in your agent's own instructions too.
 
