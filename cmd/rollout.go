@@ -16,9 +16,9 @@ func newRolloutCmd() *cobra.Command {
   kubemon rollout deploy/checkout --logs   # follow logs of the new revision's pods
   kubemon rollout checkout --logs=all -c app
   kubemon rollout rollout/checkout -o plain --wait --timeout 20m   # CI: exit 0/1/2`,
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1, "<deploy/|rollout/>NAME"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := o.validate(); err != nil {
+			if err := o.validate(cmd); err != nil {
 				return err
 			}
 			c, err := newClients()

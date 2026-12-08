@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/seneralkan/kubemon/internal/agent"
 	"github.com/seneralkan/kubemon/internal/app"
 	"github.com/seneralkan/kubemon/internal/kube"
 	"github.com/seneralkan/kubemon/internal/logs"
 	"github.com/seneralkan/kubemon/internal/model"
+	"github.com/seneralkan/kubemon/internal/toon"
 	"github.com/seneralkan/kubemon/internal/ui"
 )
 
@@ -47,9 +50,9 @@ Degraded or Aborted, and 2 on timeout.`,
   kubemon app checkout -o plain --wait          # CI: exit 0/1/2 for the whole app
   kubemon app checkout --label-key argocd.argoproj.io/instance
   kubemon app checkout -l team=payments,tier=backend`,
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1, "<app>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := o.validate(); err != nil {
+			if err := o.validate(cmd); err != nil {
 				return err
 			}
 			c, err := newClients()
@@ -83,15 +86,27 @@ func init() { rootCmd.AddCommand(newAppCmd()) }
 func runApp(waitCtx context.Context, c *kube.Clients, cfg app.AppConfig, o runOptions) error {
 	ctx, cancel := context.WithCancel(waitCtx)
 	defer cancel()
+	began := time.Now()
 
 	apps, err := app.StreamApp(ctx, cfg)
 	if err != nil {
 		return o.stopped(waitCtx, err)
 	}
+	if o.snapshot() {
+		return snapshotOnce(waitCtx, apps, o, func(a model.AppSnapshot) {
+			var lines []logs.Line
+			if o.logs != logsNone {
+				lines = fetchLogs(c, appLogPods(a, o.logs, ""), o)
+			}
+			printDoc(agent.App(agentCtx(o), a, lines))
+		}, func(ch <-chan model.AppSnapshot) error {
+			return ui.Run(ctx, ui.Options{Mode: ui.Mode(o.output), Out: os.Stdout}, ui.Input{Apps: ch})
+		})
+	}
 
 	var follower *logs.Follower
 	var lines <-chan logs.Line
-	if o.logs != logsNone {
+	if o.logs != logsNone && o.output != outTOON {
 		follower = logs.NewFollower(c.Kube, c.Namespace, logs.Options{Container: o.container, TailLines: o.tail})
 		lines = follower.Lines()
 	}
@@ -149,6 +164,57 @@ func runApp(waitCtx context.Context, c *kube.Clients, cfg app.AppConfig, o runOp
 			}
 		}
 	}()
+
+	if o.output == outTOON || o.output == outEvents {
+		actx := agentCtx(o)
+		differ := agent.NewDiffer()
+		owners := map[string]string{}
+		var ownersMu sync.Mutex
+		var lastApp model.AppSnapshot
+		ar := agentRun[model.AppSnapshot]{
+			o: o, actx: actx, began: began, workload: "app/" + cfg.App, sub: "app " + cfg.App,
+			diff: func(a model.AppSnapshot, at time.Time) []agent.Change {
+				ownersMu.Lock()
+				for _, w := range a.Workloads {
+					for _, p := range w.Snapshot.Pods {
+						owners[p.Name] = model.ShortKind(w.Summary.Kind) + "/" + w.Summary.Name
+					}
+				}
+				ownersMu.Unlock()
+				return differ.App(a, at)
+			},
+			owner: func(pod string) string {
+				ownersMu.Lock()
+				defer ownersMu.Unlock()
+				return owners[pod]
+			},
+			phase: func(a model.AppSnapshot) string { return a.Phase },
+			body: func(a model.AppSnapshot) *toon.Doc {
+				var ls []logs.Line
+				if o.logs != logsNone {
+					ls = fetchLogs(c, appLogPods(a, o.logs, ""), o)
+				}
+				return agent.App(actx, a, ls)
+			},
+		}
+		last, got := ar.consume(toUI, lines)
+		cancel()
+		<-teeDone
+		lastApp = last
+		var rows [][]any
+		if failure != "" {
+			for _, w := range lastApp.Workloads {
+				if r := w.Snapshot.Rollout; r.Failed() {
+					ref := model.ShortKind(w.Summary.Kind) + "/" + w.Summary.Name
+					if ar.logsRef == "" {
+						ar.logsRef = ref
+					}
+					rows = append(rows, []any{ref, r.Phase, r.Message})
+				}
+			}
+		}
+		return ar.finish(waitCtx, last, got, finished, failure != "", rows)
+	}
 
 	uiErr := ui.Run(ctx, ui.Options{Mode: ui.Mode(o.output), Out: os.Stdout, ShowLogs: follower != nil, OnSelect: onSelect},
 		ui.Input{Apps: toUI, Logs: lines})

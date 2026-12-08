@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/seneralkan/kubemon/internal/model"
+	"github.com/seneralkan/kubemon/internal/text"
 )
 
 // severity classifies a pod status for coloring and change reporting.
@@ -264,86 +265,8 @@ func summary(s *model.Snapshot, warnings int) string {
 		targetText(s.Target), phase, ready, desired, len(s.Pods), restarts, warnings)
 }
 
-// sanitize makes untrusted text (container logs, event and container
-// messages) safe to print on a terminal: it drops escape sequences (CSI, OSC
-// and other ESC forms) and C0/C1 control characters, expands tabs to four
-// spaces and turns newlines into spaces.
-func sanitize(s string) string {
-	clean := true
-	for i := 0; i < len(s) && clean; i++ {
-		clean = s[i] >= 0x20 && s[i] < 0x7f
-	}
-	if clean {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == 0x1b:
-			i = skipEscape(s, i)
-		case c == '\t':
-			b.WriteString("    ")
-			i++
-		case c == '\n':
-			b.WriteByte(' ')
-			i++
-		case c < 0x20 || c == 0x7f:
-			i++
-		case c < utf8.RuneSelf:
-			b.WriteByte(c)
-			i++
-		default:
-			r, n := utf8.DecodeRuneInString(s[i:])
-			if r < 0x80 || r > 0x9f { // C1 controls (e.g. U+009B CSI) are dropped
-				b.WriteRune(r) // invalid bytes become U+FFFD
-			}
-			i += n
-		}
-	}
-	return b.String()
-}
-
-// skipEscape returns the index just past the escape sequence starting at s[i] (an ESC).
-func skipEscape(s string, i int) int {
-	i++
-	if i >= len(s) {
-		return i
-	}
-	switch s[i] {
-	case '[': // CSI: parameter and intermediate bytes, then one final byte
-		i++
-		for i < len(s) && s[i] >= 0x20 && s[i] <= 0x3f {
-			i++
-		}
-		if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
-			i++
-		}
-		return i
-	case ']', 'P', 'X', '^', '_': // OSC, DCS, SOS, PM, APC: a string ended by BEL or ST (ESC \)
-		for i++; i < len(s); i++ {
-			if s[i] == 0x07 {
-				return i + 1
-			}
-			if s[i] == 0x1b {
-				if i+1 < len(s) && s[i+1] == '\\' {
-					return i + 2
-				}
-				return i // an unterminated string: let the next ESC start over
-			}
-		}
-		return i
-	default: // two-byte (or intermediate + final) sequences like ESC c, ESC ( B
-		for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
-			i++
-		}
-		if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
-			i++
-		}
-		return i
-	}
-}
+// sanitize makes untrusted text safe to print on a terminal; see text.Sanitize.
+func sanitize(s string) string { return text.Sanitize(s) }
 
 // analysisText summarizes an AnalysisRun on one line: its kind and phase,
 // then each metric, then the run's message.

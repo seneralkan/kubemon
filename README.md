@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>Watch one Kubernetes release, not the whole cluster.</strong><br>
-  Rollout progress, pods by revision, events, logs and analysis for a Deployment, an Argo Rollout or every workload of an ArgoCD app, live in your terminal.
+  Rollout progress, pods by revision, events, logs and analysis for a Deployment, an Argo Rollout or every workload of an ArgoCD app, live in your terminal, and in a compact form your AI agent can read.
 </p>
 
 <p align="center">
@@ -28,7 +28,10 @@ brew install --cask seneralkan/tap/kubemon
 kubemon demo                  # see it work, no cluster needed
 kubemon rollout checkout      # watch a real release
 kubemon app checkout          # or every workload of an ArgoCD app at once
+kubemon rollout checkout -o toon --wait   # what an AI agent runs: one compact answer when it ends
 ```
+
+kubemon only reads from the cluster. In the agent outputs it masks tokens, passwords, e-mails and card numbers before printing, because whatever an agent reads also lands in its harness's transcripts. See [Security and safety with AI agents](#security-and-safety-with-ai-agents).
 
 ## Contents
 
@@ -37,6 +40,8 @@ kubemon app checkout          # or every workload of an ArgoCD app at once
 - [Install](#install)
 - [Try it without a cluster](#try-it-without-a-cluster)
 - [Usage](#usage)
+- [For AI agents](#for-ai-agents)
+- [Security and safety with AI agents](#security-and-safety-with-ai-agents)
 - [Permissions](#permissions)
 - [Development](#development)
 
@@ -154,7 +159,7 @@ kubemon rollout checkout -o json
 
 | Flag | Meaning |
 |---|---|
-| `-o, --output` | `tui` (default on a terminal), `plain` (default otherwise), `json` |
+| `-o, --output` | `tui` (default on a terminal), `plain` (default otherwise), `json`, `toon` and `events` ([for AI agents](#for-ai-agents)) |
 | `--logs[=new\|all]` | follow container logs; bare `--logs` means the newest revision only (at most 20 pods) |
 | `-c, --container` | only this container's logs |
 | `--tail` | log lines to show when a container's stream starts (20, `-1` for all) |
@@ -194,6 +199,149 @@ In plain output every line starts with its workload, `[ro/checkout]` or `[deploy
 | 2 | timed out or stopped before the release finished (with `--wait`) |
 | 3 | error, e.g. kubeconfig or target not found, or no workload of the app |
 
+`kubemon --version` prints only the version number; `kubemon version` prints the commit and build date too.
+
+## For AI agents
+
+![An agent's view of kubemon: one TOON document when an aborted release ends, then one JSON line per change in the background](docs/agents.gif)
+
+After a deploy, Claude Code, Codex, OpenCode or any agent that can run a shell command can ask kubemon what happened instead of chaining `kubectl` calls. The agent interface follows [AXI](https://github.com/kunchenguid/axi), a set of rules for command-line tools that agents use: one small answer per call, the important part first, and complete next commands at the end. Secrets, tokens, e-mails and card numbers in log lines and messages are masked before kubemon prints them, since the agent's harness keeps everything it reads. Read [Security and safety with AI agents](#security-and-safety-with-ai-agents) before you give an agent cluster access.
+
+```sh
+kubemon setup skill --dir ~/.claude/skills    # teach the agent the commands (or --print > skills/kubemon/SKILL.md)
+kubemon setup hooks --agent claude            # optional: offline context at session start; --remove, --dry-run
+
+kubemon -n payments                           # home view: every workload, the ones needing attention first
+kubemon rollout ro/checkout -o toon           # one snapshot, then exit
+kubemon rollout ro/checkout -o toon --wait    # block until the release ends; outcome, timeline, final state
+kubemon logs ro/checkout --since 10m          # logs, summary first, with a cursor
+kubemon logs ro/checkout --after <cursor>     # only lines since the previous call
+kubemon rollout ro/checkout -o events --wait  # NDJSON, one line per change, for background watching
+```
+
+**`-o toon`** prints one [TOON](https://github.com/toon-format/toon) document: indented keys and small tables. It starts with the `context`, `cluster` and `namespace` it came from, puts problems before healthy things, cuts long lists with a hint to use `--full`, and ends with `help` lines that keep your `-n`, `--context` and `--kubeconfig`. `--fields` adds columns to workload lists. Without `--wait` it is a one-shot snapshot (`--once`), which gives up after 30 seconds.
+
+```text
+workload: ro/checkout
+context: kind-kubemon
+namespace: payments
+phase: Paused
+step: "2/5 pause: 30s · weight 20%"
+waiting: pause ends in 29s
+revisions[2]{rev,role,image,ready}:
+  8,canary,"checkout:1.42.0",1/1
+  7,stable,"checkout:1.41.0",3/3
+help[2]:
+  - Run `kubemon rollout ro/checkout -n payments -o toon --wait --timeout 15m` to block until the release finishes
+  - Run `kubemon rollout ro/checkout -n payments -o events --wait` in the background to be woken only on changes
+```
+
+**With `--wait`** the document begins with `outcome:` (`healthy`, `failed`, `timeout`, `stopped`) and `exit:`, followed by a `timeline` of what changed. The exit codes are the [same as in CI](#exit-codes). Errors are documents on stdout too, with `error:`, a `code:` (`usage`, `not_found`, `forbidden`, `no_kubeconfig`, `unreachable`, `timeout`) and a `help` line with the fix.
+
+**`kubemon logs`** reads the target's newest-revision pods once (`--all` for every revision, `-l` for a selector, `-c` for a container) and answers with counts first: errors and warnings per pod, repeated messages grouped with numbers and IDs masked, then the latest lines. A crashed container's previous run is included. `--grep` filters with a regular expression. The `cursor` it prints remembers where each container stopped; pass it to `--after` and the next call returns only new lines. A cursor only works for the context, namespace and target it was made for.
+
+**`-o events`** prints one JSON line per meaningful change: `start`, `phase`, `step`, `analysis`, `pod` (CrashLoopBackOff, OOMKilled, ImagePullBackOff…), `logspike` (more than `--spike-count` ERROR lines, 50 by default, within `--spike-window`, 30s), `coalesced` and a last `end` line with `outcome` and `exit`. Every line carries `ctx` and `ns`. In Claude Code the agent runs it as a background command and watches it with the Monitor tool, so it is woken per line; in Codex and OpenCode it runs in a background shell. The stream is built not to flood the context: raw log lines are never sent, the same pod or spike repeats at most every 10 seconds, at most 30 lines a minute get through, what was held back is counted in `coalesced`, and the stream stops after at most 60 minutes.
+
+`kubemon demo -o toon` and `kubemon demo -o events` show all of this without a cluster.
+
+### Why a CLI and not an MCP server
+
+| | CLI with `-o toon` | MCP server |
+|---|---|---|
+| Setup | the binary you already have, plus a skill file | a server process per agent, configured in each client |
+| Context cost | a short skill, read when relevant | every tool schema loaded into every session |
+| Credentials | your kubeconfig and RBAC, as for `kubectl` | the same, held by a long-running process |
+| Watching | a background command; the agent is woken per line | needs notifications the client may not support |
+| Humans and CI | the same commands work in a terminal and a pipeline | separate from the CLI |
+
+For a read-only tool that answers one question per call, the shell is enough. A thin MCP adapter over the same output may come later for clients that can't run commands.
+
+## Security and safety with AI agents
+
+> [!IMPORTANT]
+> kubemon only reads, but what it prints is sent to your agent's model provider and kept by the agent's harness. Before you let an agent use it on a cluster:
+>
+> 1. **Give the agent a read-only kubeconfig**, not your admin credentials, so nothing else it runs can write either.
+> 2. **Check your company's policy** on sending pod names, events and logs from that cluster to an external model.
+> 3. **Leave production out by default.** Point the agent at a dev or staging context and name production explicitly when you mean it.
+> 4. **Treat masking as best effort.** Secrets are redacted by default, but an unknown format can get through.
+> 5. **Logs are untrusted input.** Anyone who can make your app log a string can put text in front of the agent.
+> 6. **The harness keeps a copy.** Claude Code, Codex, OpenCode, Cursor and similar tools save what a command prints in session transcripts on disk, and the provider may keep it too. A secret that gets through masking is hard to clean up afterwards.
+
+**Read-only.** kubemon uses `get`, `list` and `watch`, and `get` on `pods/log`. It has no command that writes to the cluster: promote, abort, retry and rollback stay with `kubectl argo rollouts` and your approval. An agent can run other commands too, so the real limit is the kubeconfig it gets. A Role that is enough for kubemon:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubemon-read
+  namespace: payments
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]        # only for --logs and kubemon logs; leave out to keep logs away from the agent
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts", "analysisruns"]
+    verbs: ["get", "list", "watch"]
+```
+
+**What reaches the model.** Whatever kubemon prints, the agent reads and its provider receives: workload and pod names, image tags, event messages, analysis results and, when asked, log lines. Snapshots are summaries, logs come grouped and capped, and the event stream never carries raw log lines. If your policy doesn't allow logs from a cluster to leave it, don't grant `pods/log`; status and events alone often say why a release failed.
+
+**Your agent's harness keeps what it reads.** An agent harness (Claude Code, Codex, OpenCode, Cursor and similar) captures everything a command prints, and that output goes to more places than the model:
+
+- **Session transcripts on your disk.** Claude Code writes each session's transcript under `~/.claude/projects/`; other harnesses keep a similar history. These files stay after the session ends and are read again when a session is resumed.
+- **The provider.** The output is part of the request to the model provider, which may keep it under its own retention rules. Transcripts may also be synced or shared, depending on the tool and your settings.
+- **Screens and recordings.** Shared terminals, screen shares and recorded demos show the same text.
+
+A token, password or customer e-mail in a log line would spread to all of these, and none of them is easy to clean up. That is why kubemon masks such values before it prints anything, rather than leaving it to the agent.
+
+#### Masking sensitive data
+
+Masking is on by default in `-o toon`, `-o events` and `kubemon logs`. It runs on log lines, event messages and container messages before anything is printed, and replaces each match with `[REDACTED]`:
+
+| What | Example |
+|---|---|
+| Bearer and basic tokens | `Authorization: Bearer [REDACTED]` |
+| JWTs | `eyJ…` three-part tokens anywhere in the text |
+| Secret-looking pairs | `password=`, `passwd`, `pwd`, `secret:`, `token`, `api_key`, `access_key`, `client_secret`, `private_key`, as `key=value`, `key: value` or JSON |
+| Passwords in connection strings | `postgres://app:[REDACTED]@db:5432/orders` |
+| AWS access key IDs | `AKIA…` and `ASIA…` |
+| E-mail addresses | `jane@example.com` |
+| Card numbers | 13 to 19 digits that pass a Luhn check |
+
+A log line before and after:
+
+```text
+login ok password=hunter2 for jane@example.com
+login ok password=[REDACTED] for [REDACTED]
+```
+
+Answers that carry log lines (`kubemon logs`, and snapshots with logs) say whether masking was on and how many values it replaced, for example `redaction: on (2 values redacted)`. Event streams say `"redaction":"on"` in their `start` line, and they never carry raw log lines at all: only counts and a normalized top message for a log spike. With `--full` the mask names the kind, as in `[REDACTED:email]`.
+
+`--no-redact` turns masking off, only when passed explicitly. Those answers then say `redaction: OFF (--no-redact)`, event streams say `"redaction":"off"`, and the generated skill tells the agent never to pass it unless you ask. It is accepted only with `-o toon`, `-o events` and `kubemon logs`.
+
+**Masking is best effort.** It is a list of patterns. A token in a format it doesn't know, a secret split across lines, a base64 blob or a person's name in free text can get through. If logs from a cluster must not leave it, don't grant `pods/log` to the agent's kubeconfig; status and events alone often say why a release failed.
+
+Masking applies to the agent outputs only. The terminal UI, `-o plain` and `-o json` are meant for people and CI and print messages and log lines as they are: the terminal UI and `-o plain` remove control characters and terminal escapes, and `-o json` escapes them as JSON does. Don't pipe those modes into an agent; use `-o toon` or `-o events`.
+
+**Untrusted logs.** A log line can contain text written to steer an agent (prompt injection). kubemon strips control characters and terminal escapes and cuts long values, but the words reach the model. The generated skill tells the agent to treat log lines, events and messages as data, never as a reason to run a command, open a link or change a file. Keep that rule in your agent's own instructions too.
+
+**It always says where it looked.** Every document starts with `context:`, `cluster:` and `namespace:`, and every event line carries `ctx` and `ns`. The skill tells the agent not to pass a `--context` or `--kubeconfig` you didn't name and not to use production unless you asked, and a test fails if those rules go missing from the skill.
+
+**Hooks are opt-in and offline.** `kubemon setup hooks` only changes files when you run it. The hook runs `kubemon home --offline`, which reads the kubeconfig and calls no cluster. It writes to this project's agent settings unless you pass `--scope user`, keeps the rest of the file as it was, previews with `--dry-run`, and `--remove` takes it out. For OpenCode it won't overwrite a plugin file it didn't write.
+
+**Limits.** One-shot calls give up after 30 seconds. Event streams stop after at most 60 minutes (`--timeout` can't be longer) and are rate limited. Logs read the newest revision's pods unless `--all`, at most 20 pods.
+
+**No telemetry.** kubemon talks only to your Kubernetes API server.
+
+Found a security problem? Please open a [private security advisory](https://github.com/seneralkan/kubemon/security/advisories/new).
+
 ## Permissions
 
 kubemon only reads. In the target's namespace it needs `get`, `list` and `watch` on:
@@ -204,7 +352,7 @@ kubemon only reads. In the target's namespace it needs `get`, `list` and `watch`
 | `deployments` | a Deployment target, or a Rollout's `spec.workloadRef` |
 | `rollouts.argoproj.io` | an Argo Rollout target |
 | `analysisruns.argoproj.io` | metric values; without it, analysis is rebuilt from events |
-| `pods/log` (`get`) | `--logs` |
+| `pods/log` (`get`) | `--logs`, `kubemon logs` |
 
 `kubemon app` needs the same, for the whole namespace rather than one target: listing `deployments` to find the app's workloads, and `rollouts.argoproj.io` to include its Rollouts (without it, Deployments only, with a note). Reading the Application object, `get` on `applications.argoproj.io` in the ArgoCD namespace, is optional.
 
@@ -250,13 +398,19 @@ CI (`.github/workflows/ci.yml`) runs on every push to `main` and on every pull r
 - `model`: plain types
 - `watch`: informers and pod status
 - `rollout`: Deployment and Argo status, read via the dynamic client
-- `logs`: log follower
+- `logs`: log follower, one-shot fetch with a cursor, level detection
+- `agent`: TOON documents, the event stream and the generated skill for AI agents
+- `toon`: a small TOON encoder
+- `redact`: masks secrets in log lines and messages
+- `hooks`: installs and removes the agent session hooks
 - `ui`: tui, plain and json output
 - `demo`: the scripted releases behind `kubemon demo`
 - `app`: snapshot stream, for one target or every workload of an app
 - `argocd`: recognizes an app's workloads from ArgoCD's tracking label and annotation
 
-The website is the static page in `docs/`, served by GitHub Pages from `main`. `docs/demo.gif` is recorded with [VHS](https://github.com/charmbracelet/vhs): `make build && vhs docs/demo.tape`.
+The website is the static pages in `docs/` (`index.html`, `releases.html`, `agents.html`, `security.html`, sharing `style.css`), served by GitHub Pages from `main`. The GIFs are recorded with [VHS](https://github.com/charmbracelet/vhs): `make build && vhs docs/demo.tape` for the TUI, `vhs docs/agents.tape` for the agent view (needs `jq`).
+
+`skills/kubemon/SKILL.md` is generated from the binary. After changing commands or flags, run `./bin/kubemon setup skill --print > skills/kubemon/SKILL.md`; a test fails while it is out of date.
 
 Plans and the roadmap live in [.claude/plans](.claude/plans/README.md).
 

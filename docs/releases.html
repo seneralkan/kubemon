@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release walkthroughs · kubemon</title>
+<meta name="description" content="Canary, blue-green and whole ArgoCD app releases step by step, with the output kubemon prints at each stage.">
+<meta property="og:title" content="Release walkthroughs · kubemon">
+<meta property="og:description" content="Canary, blue-green and whole ArgoCD app releases step by step, with the output kubemon prints at each stage.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://seneralkan.github.io/kubemon/releases.html">
+<meta property="og:image" content="https://seneralkan.github.io/kubemon/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <a class="brand" href="./" aria-label="kubemon home">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><circle cx="10" cy="16" r="5" fill="var(--accent)"/><circle cx="22" cy="16" r="5" fill="none" stroke="var(--accent)" stroke-width="2.5"/></svg>
+      kubemon
+    </a>
+    <nav>
+      <a href="releases.html" aria-current="page">Releases</a>
+      <a href="agents.html">Agents</a>
+      <a href="security.html">Security</a>
+      <a class="sect" href="https://github.com/seneralkan/kubemon">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <p class="eyebrow">Release walkthroughs</p>
+      <h1>What kubemon shows at each stage of a release</h1>
+      <p class="lede">Every example is real output from <code>kubemon demo -o plain</code>. The TUI shows the same information in framed panels.</p>
+      <ul class="toc">
+        <li><a href="#canary">Canary</a></li>
+        <li><a href="#blue-green">Blue-green</a></li>
+        <li><a href="#app">A whole ArgoCD app</a></li>
+      </ul>
+    </div>
+
+    <section id="canary" aria-labelledby="canary-h">
+      <h2 id="canary-h">Canary releases</h2>
+      <p class="sub">A canary release moves traffic to the new revision step by step: set a weight, pause, analyze, and so on until it reaches 100%. kubemon shows which step you're on, how much traffic the canary gets, what the analysis says, and whether the stable revision is still there to fall back to. The output is from <code>kubemon demo -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>The canary comes up next to the stable revision</h3>
+            <p>Revisions are labeled <em>canary</em> and <em>stable</em> with their ready counts, so you can see the new pods arrive while stable scales down.</p>
+            <p>In the TUI the steps are a timeline with the current one marked, <code>● 20% ─ ◉ ‖ 5m ─ ○ analysis ─ ○ 100%</code>, next to a bar of the canary's traffic share.</p>
+          </div>
+<pre class="log"><span class="d">13:48:12</span> Rollout payments/checkout · Canary · <span class="w">Progressing</span> · step 1/5 · setWeight: 20 · weight 0%
+<span class="d">13:48:12</span> revision <span class="i">canary</span> 7b4c2e9d1 #8 checkout:1.42.0 ready <span class="w">0/1</span>
+<span class="d">13:48:12</span> revision <span class="ok">stable</span> 6d8f9c5b7 #7 checkout:1.41.0 ready 4/4
+<span class="d">13:48:18</span> revision 7b4c2e9d1 ready 0/1 → <span class="ok">1/1</span>
+<span class="d">13:48:18</span> revision 6d8f9c5b7 ready 4/4 → 3/3</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A pause, with a countdown</h3>
+            <p>A timed pause says when it resumes. A pause without a duration says it waits for promote, and the TUI shows the <code>kubectl argo rollouts promote</code> command.</p>
+            <p>A background analysis, if the Rollout has one, starts measuring here and keeps running until the release ends.</p>
+          </div>
+<pre class="log"><span class="d">13:48:18</span> rollout phase Progressing → <span class="w">Paused</span> · step 2/5 · pause: 30s · weight 0% → <span class="i">20%</span> · paused, <span class="w">resumes in 30s</span>
+<span class="d">13:48:18</span> background analysis <span class="ok">Running</span> · … error-rate 0.0008311 1/∞
+<span class="d">13:48:20</span> rollout phase Paused → <span class="ok">Progressing</span> · step 3/5 · setWeight: 50 · resumed</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>More traffic, then an analysis step</h3>
+            <p>Each weight change shows from where to where. The step's AnalysisRun shows every metric's latest value and how many of its planned measurements are done.</p>
+          </div>
+<pre class="log"><span class="d">13:48:25</span> rollout step 4/5 · analysis · weight 20% → <span class="i">50%</span>
+<span class="d">13:48:25</span> analysis <span class="w">Running</span> · … success-rate 0.9912 1/3 · … latency-p99 0.1821 1/3
+<span class="d">13:48:26</span> analysis <span class="w">Running</span> · … success-rate 0.9941 2/3 · … latency-p99 0.176 2/3
+<span class="d">13:48:27</span> analysis <span class="ok">Successful</span> · <span class="ok">✓</span> success-rate 0.9938 3/3 · <span class="ok">✓</span> latency-p99 0.1712 3/3</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>Promotion to 100%</h3>
+            <p>After the last step the canary becomes the new stable revision, the old one scales down to zero, and the background analysis ends.</p>
+          </div>
+<pre class="log"><span class="d">13:48:28</span> rollout step 5/5 · weight 50% → <span class="i">100%</span>
+<span class="d">13:48:28</span> revision 6d8f9c5b7 ready 2/2 → 0/0
+<span class="d">13:48:29</span> rollout phase Progressing → <span class="ok">Healthy</span>
+<span class="d">13:48:29</span> revision 7b4c2e9d1 role canary → <span class="ok">stable</span>
+<span class="d">13:48:29</span> event Rollout/checkout RolloutCompleted: Rollout completed update to revision 8 (7b4c2e9d1): Completed all 5 canary steps</pre>
+        </li>
+      </ol>
+
+      <div class="abort">
+        <h3><span class="dot"></span>When the analysis fails</h3>
+        <p>The canary's traffic goes back to 0% and the stable revision scales back up. kubemon shows which metric failed and why, and errors from the metrics provider, such as a Prometheus timeout. Try it with <code>kubemon demo --fail</code>.</p>
+<pre class="log"><span class="d">13:48:33</span> analysis <span class="w">Running</span> · … success-rate 0.9121 2/3 (1 failed) · … latency-p99 0.2015 2/3
+<span class="d">13:48:33</span> background analysis <span class="w">Running</span> · … error-rate 0.00112 4/∞ (1 error, Post "http://prometheus.monitoring:9090/api/v1/query": context deadline exceeded)
+<span class="d">13:48:34</span> rollout phase Progressing → <span class="b">Aborted</span> · weight 50% → <span class="i">0%</span> · message: RolloutAborted: Rollout aborted update to revision 8
+<span class="d">13:48:34</span> analysis <span class="b">Failed</span> · <span class="b">✗</span> success-rate 0.9032 3/3 (2 failed) · <span class="ok">✓</span> latency-p99 0.2015 2/3 — Metric "success-rate" assessed Failed due to failed (2) &gt; failureLimit (1)
+<span class="d">13:48:34</span> revision 7b4c2e9d1 ready 2/2 → 0/0
+<span class="d">13:48:34</span> revision 6d8f9c5b7 ready 2/4 → <span class="ok">4/4</span></pre>
+      </div>
+    </section>
+
+    <section id="blue-green" aria-labelledby="bg-h">
+      <h2 id="bg-h">Blue-green releases</h2>
+      <p class="sub">In a blue-green release the new revision runs next to the old one, and a switch of the active service moves all traffic at once. kubemon shows which revision each service sends traffic to, whether the rollout is waiting for you, and how long rolling back stays instant. The output is from <code>kubemon demo --blue-green -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>The preview comes up next to the active revision</h3>
+            <p>The header names both services and the revision each one routes to. The new revision is labeled <em>preview</em> and the one serving users is labeled <em>active</em>, each with its ready count, so you can see the preview fill up while users stay on the old version.</p>
+          </div>
+<pre class="log"><span class="d">13:38:27</span> services active svc/checkout-active → 6d8f9c5b7 · preview svc/checkout-preview → <span class="i">7b4c2e9d1</span>
+<span class="d">13:38:27</span> revision <span class="i">preview</span> 7b4c2e9d1 #8 checkout:1.42.0 ready <span class="w">0/4</span>
+<span class="d">13:38:27</span> revision <span class="ok">active</span> 6d8f9c5b7 #7 checkout:1.41.0 ready 4/4
+<span class="d">13:38:31</span> revision 7b4c2e9d1 ready 0/4 → <span class="w">3/4</span>
+<span class="d">13:38:33</span> revision 7b4c2e9d1 ready 3/4 → <span class="ok">4/4</span></pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A pre-promotion analysis checks the preview</h3>
+            <p>Pre-promotion and post-promotion AnalysisRuns are labeled as such. Each metric shows its latest value and how many of its planned measurements are done.</p>
+          </div>
+<pre class="log"><span class="d">13:38:33</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9912 1/3 · … latency-p99 0.1821 1/3
+<span class="d">13:38:34</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9941 2/3 · … latency-p99 0.176 2/3
+<span class="d">13:38:35</span> pre-promotion analysis <span class="ok">Successful</span> · <span class="ok">✓</span> smoke-test 0.9938 3/3 · <span class="ok">✓</span> latency-p99 0.1712 3/3</pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>It tells you when it waits for you</h3>
+            <p>Without auto-promotion the rollout pauses until someone promotes it. The TUI shows the command to run: <code>kubectl argo rollouts promote checkout -n payments</code>.</p>
+            <p>With <code>autoPromotionSeconds</code> it counts down instead, for example <code>promotes in 25s</code>.</p>
+          </div>
+<pre class="log"><span class="d">13:38:35</span> rollout phase Progressing → <span class="w">Paused</span> · paused, <span class="w">waiting for promote</span> · message: BlueGreenPause
+<span class="d">13:38:37</span> rollout phase Paused → <span class="ok">Healthy</span> · promoted</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>The switch, and the rollback window</h3>
+            <p>After promotion the active service points at the new revision. The old revision stays up for the scale-down delay, and until it's gone, rolling back is only a service switch. The TUI counts this down: <code>scales down in 22s · rollback is instant until then</code>.</p>
+          </div>
+<pre class="log"><span class="d">13:38:37</span> services active svc/checkout-active → <span class="i">7b4c2e9d1</span> · preview svc/checkout-preview → 7b4c2e9d1
+<span class="d">13:38:37</span> revision 7b4c2e9d1 role preview → <span class="ok">active</span>
+<span class="d">13:38:37</span> revision 6d8f9c5b7 role active → old · <span class="w">scales down at 13:38:40</span>
+<span class="d">13:38:39</span> revision 6d8f9c5b7 ready 4/4 → 0/0
+<span class="d">13:38:40</span> event Rollout/checkout RolloutCompleted: Rollout completed update to revision 8 (7b4c2e9d1): Completed blueGreen update</pre>
+        </li>
+      </ol>
+
+      <div class="abort">
+        <h3><span class="dot"></span>When the pre-promotion analysis fails</h3>
+        <p>The active service never moves, so users don't see the new revision. kubemon shows which metric failed and why, and that the preview is scaled down. Try it with <code>kubemon demo --blue-green --fail</code>.</p>
+<pre class="log"><span class="d">13:38:14</span> pre-promotion analysis <span class="w">Running</span> · … smoke-test 0.9121 2/3 (1 failed) · … latency-p99 0.2015 2/3
+<span class="d">13:38:14</span> rollout phase Progressing → <span class="b">Aborted</span> · message: RolloutAborted: Rollout aborted update to revision 8
+<span class="d">13:38:14</span> pre-promotion analysis <span class="b">Failed</span> · <span class="b">✗</span> smoke-test 0.9032 3/3 (2 failed) · <span class="ok">✓</span> latency-p99 0.2015 2/3 — Metric "smoke-test" assessed Failed due to failed (2) &gt; failureLimit (1)
+<span class="d">13:38:14</span> revision 7b4c2e9d1 ready 4/4 → 0/0</pre>
+      </div>
+    </section>
+
+    <section id="app" aria-labelledby="app-h">
+      <h2 id="app-h">A whole ArgoCD app</h2>
+      <p class="sub">An app often ships more than one workload: a Rollout for the API, Deployments for workers, consumers and crons. <code>kubemon app NAME</code> watches all of them at once. The ones being released, or not healthy, come first; below them is the full view of the one you pick. The output is from <code>kubemon demo --app -o plain</code>.</p>
+
+      <ol class="stages">
+        <li class="stage">
+          <div>
+            <h3>Every workload of the app, from ArgoCD's own tracking</h3>
+            <p>kubemon finds the workloads by the <code>app.kubernetes.io/instance</code> label or the <code>argocd.argoproj.io/tracking-id</code> annotation ArgoCD writes on them, so it needs no access to ArgoCD. In plain output each line starts with its workload.</p>
+          </div>
+<pre class="log"><span class="d">16:11:36</span> app checkout in payments · <span class="w">Progressing</span> · 4 workloads · matched by annotation argocd.argoproj.io/tracking-id checkout
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-worker]</span> Deployment payments/checkout-worker · RollingUpdate · <span class="w">Progressing</span>
+<span class="d">16:11:36</span> <span class="i">[ro/checkout]</span> Rollout payments/checkout · Canary · <span class="w">Progressing</span> · step 1/5 · setWeight: 20 · weight 0%
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-consumer]</span> Deployment payments/checkout-consumer · RollingUpdate · <span class="ok">Healthy</span>
+<span class="d">16:11:36</span> <span class="i">[deploy/checkout-cron-api]</span> Deployment payments/checkout-cron-api · RollingUpdate · <span class="ok">Healthy</span></pre>
+        </li>
+
+        <li class="stage">
+          <div>
+            <h3>A workload outside the release breaks, and comes forward</h3>
+            <p>The consumer is not part of the release, but one of its pods is OOMKilled halfway through. In the TUI its line moves to the top of the overview with the problem next to it, so you see it without switching tools.</p>
+          </div>
+<pre class="log"><span class="d">16:11:44</span> <span class="i">[deploy/checkout-consumer]</span> rollout phase Healthy → <span class="w">Progressing</span> · message: 1 of 2 updated replicas available
+<span class="d">16:11:44</span> <span class="i">[deploy/checkout-consumer]</span> pod checkout-consumer-0dee2b99a-p8r1c Running → <span class="b">OOMKilled</span> · ready 1/1 → 0/1 — app: OOMKilled
+<span class="d">16:11:45</span> <span class="i">[deploy/checkout-consumer]</span> [checkout-consumer-0dee2b99a-p8r1c/app] (previous) fatal error: runtime: out of memory
+<span class="d">16:11:45</span> <span class="i">[deploy/checkout-consumer]</span> pod checkout-consumer-0dee2b99a-p8r1c OOMKilled → <span class="b">CrashLoopBackOff</span> · restarted (OOMKilled, exit 137), 1 total</pre>
+        </li>
+
+        <li class="stage blue">
+          <div>
+            <h3>Done when every workload is Healthy</h3>
+            <p>With <code>--wait</code>, <code>kubemon app</code> exits 0 once all workloads are Healthy and 1 as soon as any is Degraded or Aborted, naming it. In the TUI, <code>[</code> and <code>]</code> switch workloads and <code>f</code> follows the one that changed last.</p>
+          </div>
+<pre class="log"><span class="d">16:11:53</span> app phase Progressing → <span class="ok">Healthy</span>
+<span class="d">16:11:53</span> final Rollout payments/checkout: <span class="ok">Healthy</span> · 4/4 ready · 4 pods · 1 restarts · 2 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-worker: <span class="ok">Healthy</span> · 2/2 ready · 2 pods · 0 restarts · 0 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-consumer: <span class="ok">Healthy</span> · 2/2 ready · 2 pods · 1 restarts · 1 warnings
+<span class="d">16:11:53</span> final Deployment payments/checkout-cron-api: <span class="ok">Healthy</span> · 1/1 ready · 1 pods · 0 restarts · 0 warnings
+<span class="d">16:11:53</span> final app checkout: <span class="ok">Healthy</span> · 4/4 Healthy</pre>
+        </li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <span>kubemon is open source under the MIT License. It sends no telemetry.</span>
+    <nav>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/seneralkan/kubemon">Source</a>
+      <a href="https://github.com/seneralkan/kubemon/releases">Releases</a>
+      <a href="https://github.com/seneralkan/kubemon/issues">Issues</a>
+    </nav>
+  </footer>
+</div>
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = document.getElementById(btn.dataset.copy).textContent;
+      var done = function () { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1600); };
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(done, function () { btn.textContent = "Select and copy"; });
+      } else {
+        btn.textContent = "Select and copy";
+      }
+    });
+  });
+</script>
+</body>
+</html>

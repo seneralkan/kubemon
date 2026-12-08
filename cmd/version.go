@@ -15,7 +15,7 @@ var (
 
 func init() {
 	rootCmd.Version = version
-	rootCmd.SetVersionTemplate("kubemon {{.Version}}\n")
+	rootCmd.SetVersionTemplate("{{.Version}}\n")
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print the kubemon version",
