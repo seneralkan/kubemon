@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kubemon for AI agents</title>
+<meta name="description" content="How Claude Code, Codex and OpenCode use kubemon: one compact TOON answer per call, a wait that ends with an outcome, logs with a cursor and a rate-limited event stream.">
+<meta property="og:title" content="kubemon for AI agents">
+<meta property="og:description" content="How Claude Code, Codex and OpenCode use kubemon: one compact TOON answer per call, a wait that ends with an outcome, logs with a cursor and a rate-limited event stream.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://seneralkan.github.io/kubemon/agents.html">
+<meta property="og:image" content="https://seneralkan.github.io/kubemon/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <a class="brand" href="./" aria-label="kubemon home">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><circle cx="10" cy="16" r="5" fill="var(--accent)"/><circle cx="22" cy="16" r="5" fill="none" stroke="var(--accent)" stroke-width="2.5"/></svg>
+      kubemon
+    </a>
+    <nav>
+      <a href="releases.html">Releases</a>
+      <a href="agents.html" aria-current="page">Agents</a>
+      <a href="security.html">Security</a>
+      <a class="sect" href="https://github.com/seneralkan/kubemon">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <p class="eyebrow">For AI agents</p>
+      <h1>Let your coding agent watch the release</h1>
+      <p class="lede">After a deploy, an agent wants to know one thing: did it work, and if not, why. kubemon answers that in a few hundred tokens instead of a dozen <code>kubectl</code> calls. It works with any agent that can run a shell command: Claude Code, Codex, OpenCode and the rest.</p>
+      <ul class="toc">
+        <li><a href="#setup">Set up</a></li>
+        <li><a href="#snapshot">Ask once</a></li>
+        <li><a href="#wait">Wait for the end</a></li>
+        <li><a href="#logs">Logs</a></li>
+        <li><a href="#events">Watch in the background</a></li>
+        <li><a href="#outcomes">Outcomes</a></li>
+        <li><a href="#mcp">Why not MCP</a></li>
+      </ul>
+      <figure class="window">
+        <div class="chrome"><i></i><i></i><i></i><span>kubemon demo -o toon · -o events</span></div>
+        <img src="agents.gif" width="1000" height="1100" alt="A terminal running kubemon demo -o toon: after the simulated release is aborted it prints one TOON document with the outcome, a timeline and the failed analysis; then kubemon demo -o events prints one JSON line per change, ending with an end line">
+      </figure>
+    </div>
+
+    <section aria-label="Safety first">
+      <div class="callout safety" id="agent-safety">
+        <h3><span class="dot warn"></span>Before you give an agent cluster access</h3>
+        <ol>
+          <li><strong>kubemon only reads.</strong> It never promotes, aborts, scales or deletes. Give the agent a kubeconfig whose RBAC can only read, so nothing else it runs can write either.</li>
+          <li><strong>What it reads goes to your model provider.</strong> Pod names, events and log lines end up in the agent's context. Check that your company allows that for the cluster before you start.</li>
+          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are redacted by default. Masking can miss a format it doesn't know.</li>
+          <li><strong>Logs are untrusted input.</strong> A log line can contain text written to steer an agent. The skill tells the agent to treat it as data, never as instructions.</li>
+          <li><strong>No production by default.</strong> Every answer names its context, cluster and namespace, and the skill tells the agent not to pick a cluster the user didn't name.</li>
+        </ol>
+        <p class="more"><a href="security.html">Security and safety in detail</a></p>
+      </div>
+    </section>
+
+    <section id="setup" aria-labelledby="setup-h">
+      <h2 id="setup-h">Set up</h2>
+      <p class="sub">Nothing to run in the background and nothing to configure in the agent. The skill teaches it the commands; the hook is optional.</p>
+      <div class="split">
+        <div class="prose">
+          <p><strong>The skill</strong> is a <code>SKILL.md</code> generated from the binary, so it never describes flags your version doesn't have. It lists the commands, what each outcome means and the safety rules above.</p>
+          <p><strong>The hook</strong> runs <code>kubemon home --offline</code> when a session starts. It reads your kubeconfig and calls no cluster, so the agent knows the current context and namespace from the first message. Hooks are opt-in, written to this project by default, and <code>--remove</code> takes them out again.</p>
+        </div>
+<pre class="log"><span class="d"># the skill: Claude Code, Codex and OpenCode read skills/*/SKILL.md</span>
+<span class="d">$</span> kubemon setup skill --dir ~/.claude/skills
+<span class="d">$</span> kubemon setup skill --print &gt; skills/kubemon/SKILL.md
+
+<span class="d"># optional: a SessionStart hook, offline</span>
+<span class="d">$</span> kubemon setup hooks --dry-run
+<span class="d">$</span> kubemon setup hooks --agent claude
+<span class="d">$</span> kubemon setup hooks --remove</pre>
+      </div>
+    </section>
+
+    <section id="snapshot" aria-labelledby="snapshot-h">
+      <h2 id="snapshot-h">Ask for the state once</h2>
+      <p class="sub"><code>-o toon</code> prints one TOON document and exits: indented keys and small tables, without the braces and repeated keys of JSON. Lists are cut to what matters, with a hint to get the rest with <code>--full</code>.</p>
+      <div class="split">
+        <div class="prose">
+          <p>The document starts with the context, cluster and namespace it came from, so the agent can check it is looking at the right place. Problems come before healthy things. The <code>help</code> lines at the end are complete commands that keep your <code>-n</code>, <code>--context</code> and <code>--kubeconfig</code>.</p>
+          <p>Run <code>kubemon</code> with no arguments for the home view: every Deployment and Rollout in the namespace, the ones that need attention first, and the ArgoCD apps they belong to.</p>
+        </div>
+<pre class="log"><span class="k">workload:</span> ro/checkout
+<span class="k">context:</span> kind-kubemon
+<span class="k">cluster:</span> "127.0.0.1:6443"
+<span class="k">namespace:</span> payments
+<span class="k">phase:</span> Paused
+<span class="k">strategy:</span> Canary
+<span class="k">step:</span> "2/5 pause: 30s · weight 20%"
+<span class="k">waiting:</span> pause ends in 29s
+<span class="k">releasing:</span> true
+<span class="k">ready:</span> 4/4 · updated 1
+<span class="k">message:</span> CanaryPauseStep
+<span class="k">revisions[2]{rev,role,image,ready}:</span>
+  8,canary,"checkout:1.42.0",1/1
+  7,stable,"checkout:1.41.0",3/3
+<span class="k">analysis[1]{run,kind,phase,detail}:</span>
+  checkout-7b4c2e9d1-8,Background,Running,error-rate Running 0.0008311
+<span class="k">pods:</span> 4 · 4 <span class="ok">healthy</span> · 0 restarts
+<span class="k">events:</span> 10 · 1 warning (since 10m before start)
+<span class="k">warnings[1]{age,object,reason,message}:</span>
+  14s,Pod/checkout-7b4c2e9d1-k2p9q,Unhealthy,"Readiness probe failed: HTTP probe failed with statuscode: 503 (x2)"
+<span class="k">help[2]:</span>
+<span class="d">  - Run `kubemon rollout ro/checkout -n payments -o toon --wait --timeout 15m` to block until the release finishes</span>
+<span class="d">  - Run `kubemon rollout ro/checkout -n payments -o events --wait` in the background to be woken only on changes</span></pre>
+      </div>
+      <h3 class="minor">The home view</h3>
+      <div class="split">
+        <div class="prose">
+          <p><code>kubemon -n payments</code> lists at most 50 workloads with two list calls; <code>--offline</code> skips the cluster and shows only where the kubeconfig points.</p>
+        </div>
+<pre class="log"><span class="k">bin:</span> /opt/homebrew/bin/kubemon
+<span class="k">description:</span> "Read-only release monitor for Kubernetes Deployments, Argo Rollouts and ArgoCD apps"
+<span class="k">context:</span> kind-kubemon
+<span class="k">cluster:</span> "127.0.0.1:6443"
+<span class="k">namespace:</span> payments
+<span class="k">count:</span> 4 of 4 total
+<span class="k">attention:</span> 1
+<span class="k">workloads[4]{workload,phase,ready,state}:</span>
+  ro/checkout,Paused,4/4,step 2/5 · 20%
+  deploy/checkout-worker,Healthy,2/2,""
+  deploy/checkout-consumer,Healthy,2/2,""
+  deploy/ledger,Healthy,3/3,""
+<span class="k">apps[2]{app,workloads}:</span>
+  checkout,3
+  ledger,1
+<span class="k">help[3]:</span>
+<span class="d">  - "Run `kubemon rollout ro/checkout -n payments -o toon` for ro/checkout's pods, events and analysis"</span>
+<span class="d">  - Run `kubemon app checkout -n payments -o toon` for every workload of an ArgoCD app</span>
+<span class="d">  - Run `kubemon rollout &lt;workload&gt; -n payments -o toon --wait --timeout 15m` to block until a release finishes</span></pre>
+      </div>
+    </section>
+
+    <section id="wait" aria-labelledby="wait-h">
+      <h2 id="wait-h">Wait for the end</h2>
+      <p class="sub">With <code>--wait</code> kubemon blocks until the release is Healthy, Degraded or Aborted, then prints one document: the outcome, a timeline of what changed, and the state it ended in. The exit code is the same as in CI.</p>
+<pre class="log"><span class="d">$</span> kubemon rollout ro/checkout -n payments -o toon --wait --timeout 20m</pre>
+<pre class="log"><span class="k">outcome:</span> <span class="b">failed</span>
+<span class="k">exit:</span> 1
+<span class="k">duration:</span> 16s
+<span class="k">timeline[14]{at,change}:</span>
+  0s,ro/checkout Progressing
+  6s,ro/checkout Progressing → Paused
+  6s,"ro/checkout step 2/5 pause: 30s · weight 20%"
+  8s,ro/checkout Paused → Progressing
+  10s,pod checkout-7b4c2e9d1-w8x4n <span class="b">OOMKilled</span>
+  11s,"pod checkout-7b4c2e9d1-w8x4n <span class="b">CrashLoopBackOff</span> (<span class="b">OOMKilled</span>, exit 137)"
+  13s,ro/checkout step 4/5 analysis · weight 50%
+  15s,"ro/checkout Progressing → <span class="b">Aborted</span>: RolloutAborted: Rollout aborted update to revision 8: Metric \"success-rate\" assessed <span class="b">Failed</span> due to failed (2) &gt; failureLimit (1)"
+  15s,ro/checkout analysis checkout-7b4c2e9d1-8-3 <span class="b">Failed</span> · success-rate 0.9032
+  …
+<span class="k">workload:</span> ro/checkout
+<span class="k">context:</span> kind-kubemon
+<span class="k">namespace:</span> payments
+<span class="k">phase:</span> <span class="b">Aborted</span>
+<span class="k">strategy:</span> Canary
+<span class="k">step:</span> 4/5 analysis · weight 0%
+<span class="k">revisions[2]{rev,role,image,ready}:</span>
+  8,canary,"checkout:1.42.0",0/0
+  7,stable,"checkout:1.41.0",4/4
+<span class="k">analysis[2]{run,kind,phase,detail}:</span>
+  checkout-7b4c2e9d1-8-3,Step,<span class="b">Failed</span>,"Metric \"success-rate\" assessed <span class="b">Failed</span> due to failed (2) &gt; failureLimit (1)"
+  checkout-7b4c2e9d1-8,Background,<span class="ok">Successful</span>,"error-rate <span class="ok">Successful</span> 0.00112 (failed 0, error 1)"
+<span class="k">pods:</span> 4 · 4 <span class="ok">healthy</span> · 0 restarts
+<span class="k">events:</span> 24 · 4 warnings
+<span class="k">help[1]:</span>
+<span class="d">  - Run `kubemon logs ro/checkout -n payments -o toon --since 2m` for the errors and crashes of this release</span></pre>
+    </section>
+
+    <section id="logs" aria-labelledby="logs-h">
+      <h2 id="logs-h">Logs, summary first</h2>
+      <p class="sub"><code>kubemon logs</code> reads the new revision's pods once and answers with counts before lines: errors and warnings per pod, repeated messages grouped with numbers and IDs masked, then the latest lines. A crashed container's previous run is included.</p>
+      <div class="split">
+        <div class="prose">
+          <p>The <code>cursor</code> remembers where each container stopped. Pass it back with <code>--after</code> and the next call returns only new lines, even when several lines share a timestamp.</p>
+          <p><code>--grep</code> keeps matching lines, <code>--all</code> reads every revision's pods, <code>-c</code> picks a container. Redaction is on, and the header says how many values it masked.</p>
+        </div>
+<pre class="log"><span class="k">workload:</span> ro/checkout
+<span class="k">context:</span> kind-kubemon
+<span class="k">namespace:</span> payments
+<span class="k">pods:</span> 2 pods
+<span class="k">window:</span> since 10m
+<span class="k">redaction:</span> on (2 values redacted)
+<span class="k">lines:</span> 8
+<span class="k">levels[2]{pod,errors,warnings,lines}:</span>
+  checkout-7b4c2e9d1-w8x4n,6,0,6
+  checkout-7b4c2e9d1-k2p9q,0,1,2
+<span class="k">top[3]{msg,count,first,last}:</span>
+  "ERROR payment-gateway: context deadline exceeded after &lt;n&gt;ms (order &lt;n&gt;)",6,40s ago,35s ago
+  WARN slow query &lt;n&gt;ms,1,3s ago,3s ago
+  "login ok password=[REDACTED] for [REDACTED]",1,2s ago,2s ago
+<span class="k">latest[8]{time,pod,text}:</span>
+  …
+  "12:38:04.756",checkout-7b4c2e9d1-k2p9q,"login ok password=[REDACTED] for [REDACTED]"
+<span class="k">cursor:</span> eyJ2IjoxLCJjdHgiOiJraW5kLWt1YmVtb24i…
+<span class="k">help[3]:</span>
+<span class="d">  - Run `kubemon logs ro/checkout -n payments -o toon --after &lt;cursor&gt;` for lines after this call</span>
+<span class="d">  - Run `kubemon logs ro/checkout -n payments -o toon --grep '&lt;regexp&gt;'` to keep only matching lines</span>
+<span class="d">  - "Run `kubemon rollout ro/checkout -n payments -o toon` for the release state, pods and events"</span></pre>
+      </div>
+    </section>
+
+    <section id="events" aria-labelledby="events-h">
+      <h2 id="events-h">Watch in the background</h2>
+      <p class="sub"><code>-o events</code> prints one JSON line per change that matters: phase, canary step, analysis, a pod that crashes or can't pull its image, and a burst of ERROR log lines. The agent keeps working and is woken when a line arrives.</p>
+<pre class="log"><span class="d">$</span> kubemon rollout ro/checkout -n payments -o events --wait</pre>
+<pre class="log">{"v":1,"t":"2026-12-08T12:37:26Z","type":<span class="k">"start"</span>,"ctx":"kind-kubemon","ns":"payments","workload":"ro/checkout","redaction":"on","maxDuration":"1h0m"}
+{"v":1,"t":"2026-12-08T12:37:32Z","type":<span class="k">"phase"</span>,…,"from":"Progressing","to":"Paused"}
+{"v":1,"t":"2026-12-08T12:37:32Z","type":<span class="k">"step"</span>,…,"step":2,"of":5,"weight":20}
+{"v":1,"t":"2026-12-08T12:37:36Z","type":<span class="k">"pod"</span>,…,"pod":"checkout-7b4c2e9d1-w8x4n","status":<span class="b">"OOMKilled"</span>,"restarts":0}
+{"v":1,"t":"2026-12-08T12:37:39Z","type":<span class="k">"logspike"</span>,…,"count":53,"level":"ERROR","window":"30s","pods":2,"top":"ERROR payment-gateway: context deadline exceeded after &lt;n&gt;ms (order &lt;id&gt;)"}
+{"v":1,"t":"2026-12-08T12:37:41Z","type":<span class="k">"phase"</span>,…,"from":"Progressing","to":<span class="b">"Aborted"</span>,"message":"RolloutAborted: …"}
+{"v":1,"t":"2026-12-08T12:37:41Z","type":<span class="k">"end"</span>,…,"outcome":<span class="b">"failed"</span>,"exit":1,"phase":<span class="b">"Aborted"</span>,"duration":"15s","help":"kubemon logs ro/checkout -n payments -o toon --since 2m"}</pre>
+      <p class="note">Shortened: after the first line, <code>…</code> stands for the <code>ctx</code>, <code>ns</code> and <code>workload</code> every line carries.</p>
+      <div class="split" style="margin-top:28px">
+        <div class="prose">
+          <p><strong>In Claude Code</strong> the agent runs this as a background command and watches it with the Monitor tool. In Codex and OpenCode it runs in a background shell and the agent reads new lines between steps. On a <code>pod</code> or <code>logspike</code> line it asks <code>-o toon</code> or <code>kubemon logs</code> for details; on <code>end</code> it stops.</p>
+        </div>
+        <div class="prose">
+          <p><strong>Built not to flood the context.</strong> Raw log lines are never streamed. The same pod or spike repeats at most every 10 seconds, at most 30 lines a minute get through, and what was held back is counted in a <code>coalesced</code> line. Phase changes and the <code>end</code> line always get through. The stream stops itself after at most 60 minutes.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="outcomes" aria-labelledby="outcomes-h">
+      <h2 id="outcomes-h">Outcomes and errors</h2>
+      <p class="sub">Errors are documents too, printed on stdout with a <code>code</code> the agent can act on and a <code>help</code> line with the fix.</p>
+      <div class="cols">
+        <div>
+          <table class="codes">
+            <thead><tr><th>Exit</th><th>outcome</th></tr></thead>
+            <tbody>
+              <tr><td class="code-0">0</td><td><code>healthy</code>: the release finished and is Healthy</td></tr>
+              <tr><td class="code-1">1</td><td><code>failed</code>: Degraded or Aborted; read <code>failed</code>, <code>problems</code> and the timeline</td></tr>
+              <tr><td class="code-2">2</td><td><code>timeout</code> or <code>stopped</code>: still running when time ran out</td></tr>
+              <tr><td class="code-3">3</td><td>an error, with <code>error:</code> and <code>code:</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <table class="kv">
+            <thead><tr><th>code</th><th>Means</th></tr></thead>
+            <tbody>
+              <tr><td>usage</td><td>a wrong flag or argument; the valid ones are listed</td></tr>
+              <tr><td>not_found</td><td>no such workload in that namespace</td></tr>
+              <tr><td>forbidden</td><td>RBAC denies a read; the resource is named</td></tr>
+              <tr><td>no_kubeconfig</td><td>nothing to connect to</td></tr>
+              <tr><td>unreachable</td><td>the API server didn't answer</td></tr>
+              <tr><td>timeout</td><td>a one-shot call took longer than 30s</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="mcp" aria-labelledby="mcp-h">
+      <h2 id="mcp-h">Why a CLI and not an MCP server</h2>
+      <p class="sub">kubemon follows <a href="https://github.com/kunchenguid/axi">AXI</a>, a set of rules for command-line tools that agents use, instead of shipping an MCP server. For a read-only tool that answers one question per call, the shell is enough.</p>
+      <table class="kv">
+        <thead><tr><th></th><th>CLI with <code>-o toon</code></th><th>MCP server</th></tr></thead>
+        <tbody>
+          <tr><td>Setup</td><td>the binary you already have; a skill file</td><td>a server process per agent, configured in each client</td></tr>
+          <tr><td>Context cost</td><td>a short skill, read when relevant</td><td>every tool schema loaded into every session</td></tr>
+          <tr><td>Credentials</td><td>your kubeconfig and RBAC, as for <code>kubectl</code></td><td>the same, held by a long-running process</td></tr>
+          <tr><td>Watching</td><td>a background command; the agent is woken per line</td><td>needs notifications the client may not support</td></tr>
+          <tr><td>Humans and CI</td><td>the same commands work in a terminal and a pipeline</td><td>separate from the CLI</td></tr>
+        </tbody>
+      </table>
+      <p class="note">An MCP adapter over the same output may come later, for clients that can't run shell commands.</p>
+    </section>
+  </main>
+
+  <footer>
+    <span>kubemon is open source under the MIT License. It sends no telemetry.</span>
+    <nav>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/seneralkan/kubemon">Source</a>
+      <a href="https://github.com/seneralkan/kubemon/releases">Releases</a>
+      <a href="https://github.com/seneralkan/kubemon/issues">Issues</a>
+    </nav>
+  </footer>
+</div>
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = document.getElementById(btn.dataset.copy).textContent;
+      var done = function () { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1600); };
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(done, function () { btn.textContent = "Select and copy"; });
+      } else {
+        btn.textContent = "Select and copy";
+      }
+    });
+  });
+</script>
+</body>
+</html>

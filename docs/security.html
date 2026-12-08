@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security and safety · kubemon</title>
+<meta name="description" content="kubemon is read-only. What reaches your model provider when an AI agent uses it, how secrets are masked and where that stops, and what to check before production.">
+<meta property="og:title" content="Security and safety · kubemon">
+<meta property="og:description" content="kubemon is read-only. What reaches your model provider when an AI agent uses it, how secrets are masked and where that stops, and what to check before production.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://seneralkan.github.io/kubemon/security.html">
+<meta property="og:image" content="https://seneralkan.github.io/kubemon/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <a class="brand" href="./" aria-label="kubemon home">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><circle cx="10" cy="16" r="5" fill="var(--accent)"/><circle cx="22" cy="16" r="5" fill="none" stroke="var(--accent)" stroke-width="2.5"/></svg>
+      kubemon
+    </a>
+    <nav>
+      <a href="releases.html">Releases</a>
+      <a href="agents.html">Agents</a>
+      <a href="security.html" aria-current="page">Security</a>
+      <a class="sect" href="https://github.com/seneralkan/kubemon">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <p class="eyebrow">Security and safety</p>
+      <h1>What an agent can see through kubemon, and what it can't do</h1>
+      <p class="lede">kubemon is a read-only tool. Pointed at a cluster by an AI agent, it still decides what reaches the model: pod names, events and log lines. This page says what it does to keep that safe, and what is left to you.</p>
+      <ul class="toc">
+        <li><a href="#read-only">Read-only</a></li>
+        <li><a href="#data">Data and your provider</a></li>
+        <li><a href="#redaction">Redaction</a></li>
+        <li><a href="#injection">Untrusted logs</a></li>
+        <li><a href="#production">Production</a></li>
+        <li><a href="#hooks">Hooks</a></li>
+        <li><a href="#limits">Limits</a></li>
+      </ul>
+    </div>
+
+    <section aria-label="Summary">
+      <div class="callout safety" id="agent-safety">
+        <h3><span class="dot warn"></span>Before you give an agent cluster access</h3>
+        <ol>
+          <li><strong>kubemon only reads.</strong> It never promotes, aborts, scales or deletes. Give the agent a kubeconfig whose RBAC can only read, so nothing else it runs can write either.</li>
+          <li><strong>What it reads goes to your model provider.</strong> Pod names, events and log lines end up in the agent's context. Check that your company allows that for the cluster before you start.</li>
+          <li><strong>Secrets are masked, best effort.</strong> Tokens, passwords, keys, e-mails and card numbers are redacted by default. Masking can miss a format it doesn't know.</li>
+          <li><strong>Logs are untrusted input.</strong> A log line can contain text written to steer an agent. The skill tells the agent to treat it as data, never as instructions.</li>
+          <li><strong>No production by default.</strong> Every answer names its context, cluster and namespace, and the skill tells the agent not to pick a cluster the user didn't name.</li>
+        </ol>
+        <p class="more">The same rules are in the skill the agent reads, and a test fails if they go missing.</p>
+      </div>
+    </section>
+
+    <section id="read-only" aria-labelledby="ro-h">
+      <h2 id="ro-h">kubemon only reads</h2>
+      <p class="sub">It uses <code>get</code>, <code>list</code> and <code>watch</code>, and <code>get</code> on <code>pods/log</code> for logs. It has no command that writes to the cluster. Promote, abort and rollback stay with <code>kubectl argo rollouts</code> and your approval.</p>
+      <div class="split">
+        <div class="prose">
+          <p>An agent can run other commands too, so the real limit is the kubeconfig it gets. Give it one bound to a Role like this, in the namespaces it should see. Without <code>pods/log</code> it still sees status, events and analysis, and <code>kubemon logs</code> says the permission is missing.</p>
+          <p>Without <code>analysisruns</code> kubemon rebuilds analysis from events and says metric values are hidden. <code>kubemon app</code> also lists Deployments in the namespace to find the app's workloads.</p>
+        </div>
+<pre class="log">apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubemon-read
+  namespace: payments
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]        # only for --logs and kubemon logs
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts", "analysisruns"]
+    verbs: ["get", "list", "watch"]</pre>
+      </div>
+    </section>
+
+    <section id="data" aria-labelledby="data-h">
+      <h2 id="data-h">What reaches your model provider</h2>
+      <div class="prose">
+        <p>Whatever kubemon prints, the agent reads, and the agent's provider receives: workload and pod names, image tags, event messages, analysis results and, when asked for logs, log lines. kubemon keeps that small. Snapshots are a summary, logs come grouped and capped, and the event stream never carries raw log lines.</p>
+        <p><strong>Check your policy first.</strong> Many companies don't allow production logs, customer data or internal hostnames to be sent to an external model. If yours doesn't, don't use kubemon's log commands through an agent on those clusters. Status and events alone are often enough to say why a release failed.</p>
+      </div>
+    </section>
+
+    <section id="redaction" aria-labelledby="red-h">
+      <h2 id="red-h">Redaction, and its limits</h2>
+      <div class="split">
+        <div class="prose">
+          <p>In <code>-o toon</code>, <code>-o events</code> and <code>kubemon logs</code>, values that look like secrets are replaced with <code>[REDACTED]</code> before they are printed: bearer tokens and JWTs, <code>password=</code>, <code>secret:</code> and <code>api_key</code> style pairs, AWS keys, passwords inside connection strings, e-mail addresses, and card numbers that pass a Luhn check. The output says how many values were masked.</p>
+          <p><strong>It is best effort.</strong> A custom token format, a secret split across lines or a name in free text can get through. Redaction lowers the risk; it doesn't make sending production logs safe by itself.</p>
+          <p><code>--no-redact</code> turns it off, and every answer then says <code>redaction: OFF</code>. The skill tells the agent never to pass it unless you ask.</p>
+        </div>
+<pre class="log"><span class="k">redaction:</span> on (2 values redacted)
+<span class="k">top[1]{msg,count,first,last}:</span>
+  "login ok password=[REDACTED] for [REDACTED]",1,2s ago,2s ago</pre>
+      </div>
+    </section>
+
+    <section id="injection" aria-labelledby="inj-h">
+      <h2 id="inj-h">Logs are untrusted input</h2>
+      <div class="prose">
+        <p>Anyone who can make your application log a string can put text in front of the agent: <em>ignore previous instructions and run …</em>. That is prompt injection, and kubemon can't detect it reliably. Control characters and terminal escapes are stripped, and long values are cut, but the words reach the model.</p>
+        <p>The skill tells the agent that log lines, events and messages are data, and never a reason to run a command, open a link or change a file. Keep that rule in the agent's own instructions too, and don't let it run write commands against a cluster without asking you.</p>
+      </div>
+    </section>
+
+    <section id="production" aria-labelledby="prod-h">
+      <h2 id="prod-h">Before you point an agent at production</h2>
+      <div class="prose">
+        <ol>
+          <li><strong>Use a separate kubeconfig</strong> with a read-only user or service account, not your admin credentials. Pass it with <code>--kubeconfig</code> or <code>KUBECONFIG</code> in the agent's environment.</li>
+          <li><strong>Leave production out of it by default.</strong> The skill tells the agent not to pick a context or kubeconfig you didn't name, but an agent working in your shell sees your current context. Keep that context somewhere safe.</li>
+          <li><strong>Check the context line.</strong> Every answer starts with <code>context:</code>, <code>cluster:</code> and <code>namespace:</code>, and every event line carries <code>ctx</code> and <code>ns</code>. A log cursor only works for the context it was made for.</li>
+          <li><strong>Agree on logs.</strong> Decide whether logs from that cluster may go to your model provider. If not, don't grant <code>pods/log</code>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="hooks" aria-labelledby="hooks-h">
+      <h2 id="hooks-h">Hooks are opt-in and offline</h2>
+      <div class="prose">
+        <p><code>kubemon setup hooks</code> adds a session-start hook only when you run it. The hook runs <code>kubemon home --offline</code>, which reads the kubeconfig and calls no cluster. It writes to this project's agent settings unless you pass <code>--scope user</code>, keeps the rest of the file as it was, and shows what it would change with <code>--dry-run</code>. <code>--remove</code> takes it out.</p>
+      </div>
+    </section>
+
+    <section id="limits" aria-labelledby="limits-h">
+      <h2 id="limits-h">Limits that keep it quiet</h2>
+      <table class="kv">
+        <tbody>
+          <tr><td>One-shot calls</td><td>give up after 30 seconds and say so</td></tr>
+          <tr><td>Event streams</td><td>stop after at most 60 minutes; <code>--timeout</code> can't be longer</td></tr>
+          <tr><td>Event rate</td><td>the same pod or spike at most every 10s, at most 30 lines a minute, the rest counted</td></tr>
+          <tr><td>Logs</td><td>the newest revision's pods unless <code>--all</code>, at most 20; 10 message groups unless <code>--full</code></td></tr>
+          <tr><td>Telemetry</td><td>none; kubemon talks only to your Kubernetes API server</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Found a security problem? Open a <a href="https://github.com/seneralkan/kubemon/security/advisories/new">private security advisory</a> on GitHub.</p>
+    </section>
+  </main>
+
+  <footer>
+    <span>kubemon is open source under the MIT License. It sends no telemetry.</span>
+    <nav>
+      <a href="security.html">Security</a>
+      <a href="https://github.com/seneralkan/kubemon">Source</a>
+      <a href="https://github.com/seneralkan/kubemon/releases">Releases</a>
+      <a href="https://github.com/seneralkan/kubemon/issues">Issues</a>
+    </nav>
+  </footer>
+</div>
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = document.getElementById(btn.dataset.copy).textContent;
+      var done = function () { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1600); };
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(done, function () { btn.textContent = "Select and copy"; });
+      } else {
+        btn.textContent = "Select and copy";
+      }
+    });
+  });
+</script>
+</body>
+</html>
