@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/cli-runtime/pkg/genericclioptions"
 
 	"github.com/seneralkan/kubemon/internal/agent"
 )
@@ -78,5 +81,34 @@ func TestValidateAgentFlags(t *testing.T) {
 func TestSinceArg(t *testing.T) {
 	if got := sinceArg(4*time.Minute + 12*time.Second); got != "6m" {
 		t.Errorf("sinceArg = %s", got)
+	}
+}
+
+// TestNoKubeconfigError checks that a missing kubeconfig is reported as
+// no_kubeconfig with a fix, not as an unreachable localhost:8080.
+func TestNoKubeconfigError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_MASTER", "")
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing"))
+	old := configFlags
+	configFlags = genericclioptions.NewConfigFlags(false)
+	t.Cleanup(func() { configFlags = old })
+
+	_, err := newClients()
+	if err == nil {
+		t.Fatal("newClients: want an error")
+	}
+	if code, _, _ := agent.Classify(err); code != agent.CodeNoKubeconfig {
+		t.Fatalf("code = %q, want %q (err: %v)", code, agent.CodeNoKubeconfig, err)
+	}
+	if _, cluster, _ := kubeInfo(); cluster != "" {
+		t.Errorf("cluster = %q, want empty without a kubeconfig", cluster)
+	}
+	out := agent.Error(agent.Ctx{}, err, 3).String()
+	for _, want := range []string{"code: no_kubeconfig", "KUBECONFIG", "--kubeconfig"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("error document lacks %q:\n%s", want, out)
+		}
 	}
 }

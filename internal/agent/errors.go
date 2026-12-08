@@ -24,6 +24,12 @@ const (
 	CodeInternal     = "internal"
 )
 
+// NoKubeconfigHelp is how to fix a missing or unusable kubeconfig.
+var NoKubeconfigHelp = []string{
+	"Set KUBECONFIG or pass --kubeconfig with the path to your kubeconfig file",
+	"Run `kubectl config current-context` to check which cluster is selected",
+}
+
 // Coded is an error that already knows its code and a fix-it hint.
 type Coded struct {
 	Code string
@@ -102,7 +108,9 @@ func Error(c Ctx, err error, exit int) *toon.Doc {
 			help = []string{c.Hint(c.Cmd(""), "to list the workloads in this namespace")}
 		case CodeForbidden:
 			help = []string{"kubemon needs get/list/watch on pods, replicasets, events, deployments and rollouts.argoproj.io; ask for a read-only Role"}
-		case CodeNoKubeconfig, CodeUnreachable:
+		case CodeNoKubeconfig:
+			help = NoKubeconfigHelp
+		case CodeUnreachable:
 			help = []string{"Run `kubectl config current-context` to check which cluster is selected"}
 		case CodeTimeout:
 			help = []string{"Run the same command with a longer `--timeout`"}

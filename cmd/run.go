@@ -131,7 +131,13 @@ func (o *runOptions) snapshot() bool {
 	return o.once || (o.output == outTOON && !o.wait)
 }
 
-func newClients() (*kube.Clients, error) { return kube.New(configFlags) }
+func newClients() (*kube.Clients, error) {
+	c, err := kube.New(configFlags)
+	if errors.Is(err, kube.ErrNoKubeconfig) {
+		return nil, &agent.Coded{Code: agent.CodeNoKubeconfig, Msg: err.Error(), Err: err, Help: agent.NoKubeconfigHelp}
+	}
+	return c, err
+}
 
 // start returns the context the whole command runs under: with --wait, a
 // one-shot snapshot or an event stream it ends at --timeout, so slow lookups

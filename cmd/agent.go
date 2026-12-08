@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/seneralkan/kubemon/internal/agent"
+	"github.com/seneralkan/kubemon/internal/kube"
 	"github.com/seneralkan/kubemon/internal/redact"
 )
 
@@ -62,10 +63,13 @@ func kubeInfo() (context, cluster, namespace string) {
 	if configFlags.Context != nil && *configFlags.Context != "" {
 		context = *configFlags.Context
 	}
-	if rc, err := loader.ClientConfig(); err == nil {
-		cluster = rc.Host
-		if u, err := url.Parse(rc.Host); err == nil && u.Host != "" {
-			cluster = u.Host
+	// without a kubeconfig client-go reports its localhost:8080 default
+	if kube.CheckConfig(configFlags) == nil {
+		if rc, err := loader.ClientConfig(); err == nil {
+			cluster = rc.Host
+			if u, err := url.Parse(rc.Host); err == nil && u.Host != "" {
+				cluster = u.Host
+			}
 		}
 	}
 	namespace, _, _ = loader.Namespace()

@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+
+	"github.com/seneralkan/kubemon/internal/agent"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 )
 
@@ -78,6 +80,12 @@ func Execute() {
 		renderError(mode, err, 3)
 	} else {
 		fmt.Fprintln(os.Stderr, "Error:", err)
+		var ce *agent.Coded
+		if errors.As(err, &ce) && ce.Code == agent.CodeNoKubeconfig {
+			for _, h := range ce.Help {
+				fmt.Fprintln(os.Stderr, "  "+h)
+			}
+		}
 	}
 	os.Exit(3)
 }
