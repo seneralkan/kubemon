@@ -20,7 +20,7 @@ say a new revision is coming, so prefer "kubemon rollout NAME --wait" in CI.`,
   kubemon pods -l app=checkout -o plain --wait --timeout 5m`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := o.validate(); err != nil {
+			if err := o.validate(cmd); err != nil {
 				return err
 			}
 			c, err := newClients()

@@ -236,6 +236,9 @@ func (s *sim) script(fail bool) []func() {
 				bg.Error, bg.Message = 1, `Post "http://prometheus.monitoring:9090/api/v1/query": context deadline exceeded`
 				s.log(w8x, `POST /v1/orders 502 3012ms error="payment-gateway: context deadline exceeded"`)
 				s.log(k2p, `POST /v1/orders 502 3008ms error="payment-gateway: context deadline exceeded"`)
+				s.log(w8x, `ERROR payment-gateway: context deadline exceeded after 3000ms (order ord_8KE1)`)
+				s.log(k2p, `ERROR payment-gateway: context deadline exceeded after 3000ms (order ord_8KE2)`)
+				s.log(w8x, `ERROR payment-gateway: context deadline exceeded after 3000ms (order ord_8KE3)`)
 			},
 			func() {
 				a := &s.stepRun

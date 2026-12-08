@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -33,25 +34,55 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.msg }
 
-// Execute runs the root command and exits with its code.
+// agentErrors is set by commands whose output is always for agents (the
+// home view), so their errors come back as TOON too.
+var agentErrors bool
+
+// Execute runs the root command and exits with its code. With an agent
+// output mode (-o toon, -o events) errors are printed on stdout in that
+// format; exit codes are the same in every mode.
 func Execute() {
+	args := os.Args[1:]
+	if len(args) == 1 && (args[0] == "-v" || args[0] == "-V" || args[0] == "--version") {
+		fmt.Println(version) // fast path: no kubeconfig, no command tree
+		return
+	}
+	mode := agentOutput(args)
+	if c, _, err := rootCmd.Find(args); mode == "" && (err != nil || c == rootCmd || c.Name() == "home" || c.Name() == "logs") {
+		// these always print TOON, so their errors do too
+		if !slices.Contains(args, "--help") && !slices.Contains(args, "-h") {
+			mode = outTOON
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := rootCmd.ExecuteContext(ctx)
 	stop()
 	if err == nil {
 		return
 	}
+	if mode == "" && agentErrors {
+		mode = outTOON
+	}
 	var ee *exitError
 	if errors.As(err, &ee) {
 		if ee.msg != "" {
-			fmt.Fprintln(os.Stderr, ee.msg)
+			if mode != "" {
+				renderError(mode, ee, ee.code)
+			} else {
+				fmt.Fprintln(os.Stderr, ee.msg)
+			}
 		}
 		os.Exit(ee.code)
 	}
-	fmt.Fprintln(os.Stderr, "Error:", err)
+	if mode != "" {
+		renderError(mode, err, 3)
+	} else {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+	}
 	os.Exit(3)
 }
 
 func init() {
 	configFlags.AddFlags(rootCmd.PersistentFlags())
+	rootCmd.SetFlagErrorFunc(flagError)
 }
