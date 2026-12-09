@@ -220,6 +220,9 @@ func (m *tuiModel) key(k string) tea.Cmd {
 
 // scrollBy moves the focused panel by dir lines, or by dir pages.
 func (m *tuiModel) scrollBy(dir int, page bool) {
+	if m.snap == nil {
+		return
+	}
 	ps := m.panels()
 	h := m.heights(len(m.top()), ps)[m.focus]
 	p := ps[m.focus]
@@ -235,7 +238,7 @@ func (m *tuiModel) scrollBy(dir int, page bool) {
 // panBy shifts the focused panel dir steps sideways, no further than its
 // widest visible line needs. Wrapped panels have nothing to the right.
 func (m *tuiModel) panBy(dir int) {
-	if m.wrapped(m.focus) {
+	if m.snap == nil || m.wrapped(m.focus) {
 		return
 	}
 	ps := m.panels()

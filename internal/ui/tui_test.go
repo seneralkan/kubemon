@@ -134,6 +134,19 @@ func TestTUILogRingBuffer(t *testing.T) {
 	}
 }
 
+// Keys before the first snapshot must not panic: View is nil-safe, scroll/pan
+// used to dereference m.snap via panels → podRows.
+func TestTUIKeysBeforeSnapshot(t *testing.T) {
+	m := newTestTUI(80, 20)
+	assertContains(t, m.View(), "waiting for the first snapshot")
+	for _, k := range []string{"down", "up", "j", "k", "pgup", "pgdown", "left", "right", "h", "l", "tab", "e", "w"} {
+		key(m, k)
+	}
+	if m.View() == "" {
+		t.Fatal("view should still render while waiting")
+	}
+}
+
 func TestTUIQuits(t *testing.T) {
 	for _, k := range []string{"q", "ctrl+c"} {
 		if cmd := key(newTestTUI(80, 20), k); cmd == nil || cmd() != tea.Quit() {
